@@ -43,7 +43,7 @@ function gateFilesMap(gateState) {
 function main() {
   const input = io.readHookInput();
   if (!input || input.hook_event_name !== 'PreToolUse' || !/^(Write|Edit|MultiEdit)$/.test(input.tool_name || '')) return;
-  if (input.agent_id || /\/subagents\//.test(input.transcript_path || '')) return;
+  if (io.isSubagent(input)) return;
   const ti = input.tool_input || {};
   const filePath = ti.file_path || ti.notebook_path;
   if (!filePath) return;

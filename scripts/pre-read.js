@@ -36,7 +36,7 @@ function main() {
   if (!input || input.tool_name !== 'Read' || !input.tool_input) return;
   const ti = input.tool_input;
   if (ti.offset || ti.limit || !ti.file_path) return;
-  if (input.agent_id || /\/subagents\//.test(input.transcript_path || '')) return;
+  if (io.isSubagent(input)) return;
   const dir = state.sessionDir(input.session_id, process.env, input.scratchpad_dir);
   const cfg = state.readJson(path.join(dir, 'config.json'), null) || require('./lib/config.js').resolve({ cwd: input.cwd });
   const min = cfg.shape && cfg.shape.enabled !== false && cfg.shape.readLimitMinLines;

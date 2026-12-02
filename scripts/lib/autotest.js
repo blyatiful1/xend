@@ -11,8 +11,12 @@
 // an allow rule matches, the session is in bypassPermissions mode, or the user opted in at user
 // level (permissions.check; a deny or ask rule always wins). Never inside subagents, never after
 // Write (a file being created is usually half a feature, and its failing tests are noise), and a
-// suite slower than maxMs switches the feature off for the session.
+// suite slower than maxMs switches the feature off for the session. It runs in the edited file's own
+// project (projectRoot), never in the home folder, and a command that finds no tests switches it off
+// with one note to the user: field data (issue #10) had 23 runs of `node --test` that found nothing,
+// and a home-folder cwd where `node --test` walked every project under home until it timed out.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const verify = require('./verify.js');
 const state = require('./state.js');
@@ -24,24 +28,69 @@ const { AUTOTEST_TIMEOUT_CAP_MS } = require('./config.js');
 const PY_CMD = 'python3 -m pytest -q --tb=no -rfE -p no:cacheprovider';
 const SKIP_EXT = /\.(md|mdx|txt|rst|adoc|lock|log|csv|svg|png|jpe?g|gif|ico|pdf)$/i;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', '.tox', '.mypy_cache', 'target']);
+// Files that make a folder a project; the nearest one above an edited file is where its tests run.
+const PROJECT_MARKERS = ['package.json', 'pyproject.toml', 'setup.py', 'setup.cfg', 'pytest.ini', 'tox.ini', 'conftest.py', '.git'];
+// What bare `node --test` collects (Node 18-22 defaults): *.test.js, *-test.js, *_test.js, test-*.js,
+// test.js, and any .js under a folder named test; .ts too where Node strips types. *.spec.js and
+// .jsx/.tsx are never collected, so counting them made `node --test` run and find 0 tests.
+const NODE_TEST_NAME = /^(?:test|test-.+|.+[.\-_]test)\.[cm]?js$/;
+const NODE_TEST_NAME_TS = /^(?:test|test-.+|.+[.\-_]test)\.[cm]?ts$/;
+const NODE_STRIPS_TYPES = !!(process.features && process.features.typescript);
+
+function nodeCollects(name, inTestDir) {
+  if (NODE_TEST_NAME.test(name) || (NODE_STRIPS_TYPES && NODE_TEST_NAME_TS.test(name))) return true;
+  return inTestDir && (/\.[cm]?js$/.test(name) || (NODE_STRIPS_TYPES && /\.[cm]?ts$/.test(name)));
+}
+
+function samePath(a, b) {
+  const x = path.resolve(a), y = path.resolve(b);
+  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+// The folder to run tests in for an edit to `file`, or null when none is safe: the nearest folder
+// at or above the file (up to cwd) that holds a project marker, else cwd itself. Null when the file
+// is outside cwd, or when that folder is the home folder or a filesystem root, where a test runner
+// would walk, and execute, every project below it. A configured command runs in cwd.
+function projectRoot(file, cwd, opts) {
+  opts = opts || {};
+  if (!file || !cwd) return null;
+  const top = path.resolve(cwd);
+  const abs = path.resolve(top, file);
+  const rel = path.relative(top, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  let dir = top;
+  if (!opts.configured) {
+    dir = path.dirname(abs);
+    while (!samePath(dir, top) && !PROJECT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)))) {
+      const up = path.dirname(dir);
+      if (up === dir) { dir = top; break; }
+      dir = up;
+    }
+  }
+  if (path.dirname(dir) === dir) return null;
+  const home = opts.home !== undefined ? opts.home : os.homedir();
+  if (home && samePath(dir, home)) return null;
+  return dir;
+}
 
 // Bounded breadth-first scan for test files; returns the first kind found ('py' | 'js') per kind.
+// js means a file bare `node --test` would actually collect.
 function findTests(root, maxDepth, maxEntries) {
   const found = { py: false, js: false };
-  const queue = [{ dir: root, depth: 0 }];
+  const queue = [{ dir: root, depth: 0, inTest: false }];
   let seen = 0;
   while (queue.length && seen < (maxEntries || 2000)) {
-    const { dir, depth } = queue.shift();
+    const { dir, depth, inTest } = queue.shift();
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
     for (const e of entries) {
       if (++seen > (maxEntries || 2000)) break;
       if (e.isDirectory()) {
-        if (depth < maxDepth && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) queue.push({ dir: path.join(dir, e.name), depth: depth + 1 });
+        if (depth < maxDepth && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) queue.push({ dir: path.join(dir, e.name), depth: depth + 1, inTest: inTest || e.name === 'test' });
         continue;
       }
       if (/^test_.+\.py$|.+_test\.py$|^conftest\.py$/.test(e.name)) found.py = true;
-      if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(e.name)) found.js = true;
+      if (nodeCollects(e.name, inTest)) found.js = true;
     }
     if (found.py && found.js) break;
   }
@@ -59,7 +108,7 @@ function readPkgTest(root) {
 
 // Pure-ish: which command to run for an edit to `file` under `root`, or null. A configured command
 // wins; otherwise Python edits get pytest when Python tests exist, JS/TS edits get `npm test` when
-// package.json defines one, else `node --test` when *.test.js files exist.
+// package.json defines one, else `node --test` when files it collects exist.
 function detectCommand(root, file, cfg) {
   const c = detectRaw(root, file, cfg || {});
   return c && verify.commandAllowed(c) ? c : null;
@@ -112,6 +161,30 @@ function condense(text, maxChars) {
   return out;
 }
 
+// True when a test command ran but collected nothing: pytest's exit 5, `node --test`'s "tests 0"
+// (spec and tap reporters, exit 0), jest's and vitest's "no tests found", mocha's "0 passing".
+function noTests(exit, text) {
+  const t = String(text || '');
+  if (exit === 5) return true;                                                // pytest: nothing collected
+  if (/^\s*(?:ℹ|#) tests 0\s*$/m.test(t)) return true;
+  if (/\bNo tests found\b|\bNo test files found\b/.test(t)) return true;
+  if (/^\s*0 passing\b/m.test(t) && !/\d+ failing/.test(t)) return true;
+  return exit !== 0 && /\bno tests ran\b/.test(t);
+}
+
+// After a Write or Edit of a test file, undo a 'no-tests' switch-off: the next run has something to
+// collect. Other switch-offs (slow suite, missing runner) stay.
+function rearm(dir, file) {
+  const name = path.basename(String(file || ''));
+  if (!/^test_.+\.py$|.+_test\.py$/.test(name) && !nodeCollects(name, /[\\/]test[\\/]/.test(String(file))) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(name)) return false;
+  const flagFile = path.join(dir, 'autotest.json');
+  const st = state.readJson(flagFile, {});
+  if (!st.disabled || st.reason !== 'no-tests') return false;
+  delete st.disabled; delete st.reason;
+  state.writeJson(flagFile, st);
+  return true;
+}
+
 // Strips timings so two runs with the same outcome compare equal.
 function signature(text) {
   return String(text || '').replace(/\d+\.\d+/g, 'N').replace(/\d+\s*m?s\b/g, 'T');
@@ -129,7 +202,9 @@ function run(opts) {
   if (st.disabled) return null;
   const cmd = detectCommand(root, file, ac);
   if (!cmd) return null;
-  const perm = permissions.check(cmd, { cwd: root, permissionMode: opts.permissionMode, trusted: opts.trusted === true });
+  // permission rules are looked up from the session's cwd (where Claude Code reads them), even when
+  // the command runs in a project below it
+  const perm = permissions.check(cmd, { cwd: opts.permissionCwd || root, permissionMode: opts.permissionMode, trusted: opts.trusted === true });
   if (!perm.ok) {
     if (typeof opts.onBlocked === 'function') opts.onBlocked(cmd, perm);
     return null;
@@ -146,10 +221,18 @@ function run(opts) {
     state.writeJson(flagFile, Object.assign(st, { disabled: true, reason: 'no-runner' }));
     return null;
   }
-  // Nothing ran: the suite could not be collected (a module the tests import does not exist yet,
-  // typical while a feature is being built file by file) or collected no tests. That says nothing
-  // about this edit, and a failure note here only distracts; the model runs the tests itself later.
-  if (r.exit === 5 || /error(s)? during collection/.test(combined) || (r.exit !== 0 && /\bno tests ran\b/.test(combined))) return null;
+  // The suite could not be collected (a module the tests import does not exist yet, typical while
+  // a feature is being built file by file). That says nothing about this edit, and a failure note
+  // here only distracts; the model runs the tests itself later.
+  if (/error(s)? during collection/.test(combined)) return null;
+  // The command found no tests at all. Running it again after the next edit finds none again, so
+  // switch off until a test file is written (rearm) and tell the user once; the model never relied on it.
+  if (noTests(r.exit, combined)) {
+    const first = !st.notified;
+    state.writeJson(flagFile, Object.assign(st, { disabled: true, reason: 'no-tests', notified: true }));
+    if (first && typeof opts.onDisabled === 'function') opts.onDisabled('xend auto-test is paused: `' + cmd + '` found no tests in ' + root + '. It resumes when a test file is written.');
+    return null;
+  }
   const sig = state.hash(signature(combined) + '|' + r.exit);
   const prev = st.last;
   st.last = sig; st.runs = (st.runs || 0) + 1;
@@ -163,4 +246,4 @@ function run(opts) {
   return head + ':\n' + body + full + tail;
 }
 
-module.exports = { detectCommand, condense, signature, findTests, run, bashRuleMatches, blockedByPermissions, PY_CMD };
+module.exports = { detectCommand, condense, signature, findTests, projectRoot, noTests, rearm, run, bashRuleMatches, blockedByPermissions, PY_CMD };

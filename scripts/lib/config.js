@@ -40,6 +40,10 @@ const PROFILES = {
     // main context stays small (bench r15: -16.7% cost, -54% tokens, no compaction; docs/RESEARCH.md H27)
     delegate: false,
     checkpoint: true,
+    // after a compaction: 'delta' re-injects only the checkpoint items Claude Code's summary does
+    // not mention (the summary already got them through PreCompact); 'full' re-injects all of them;
+    // 'off' re-injects none. Issue #10: the full checkpoint was the largest post-compaction cost.
+    checkpointAfterCompact: 'delta',
     readingDiscipline: true,
     // run the project's quick tests after an Edit and attach the result (saves the test turn); off in lite.
     // Runs only a command Claude Code would run without asking (an allow rule, bypass mode, or
@@ -82,6 +86,10 @@ const PROFILES = {
     // main context stays small (bench r15: -16.7% cost, -54% tokens, no compaction; docs/RESEARCH.md H27)
     delegate: false,
     checkpoint: true,
+    // after a compaction: 'delta' re-injects only the checkpoint items Claude Code's summary does
+    // not mention (the summary already got them through PreCompact); 'full' re-injects all of them;
+    // 'off' re-injects none. Issue #10: the full checkpoint was the largest post-compaction cost.
+    checkpointAfterCompact: 'delta',
     readingDiscipline: true,
     autoTest: { enabled: true, command: '', maxMs: 8000, timeoutMs: 20000, maxChars: 1200 },
     trustTestCommands: false,
@@ -119,6 +127,10 @@ const PROFILES = {
     // main context stays small (bench r15: -16.7% cost, -54% tokens, no compaction; docs/RESEARCH.md H27)
     delegate: false,
     checkpoint: true,
+    // after a compaction: 'delta' re-injects only the checkpoint items Claude Code's summary does
+    // not mention (the summary already got them through PreCompact); 'full' re-injects all of them;
+    // 'off' re-injects none. Issue #10: the full checkpoint was the largest post-compaction cost.
+    checkpointAfterCompact: 'delta',
     readingDiscipline: true,
     autoTest: { enabled: true, command: '', maxMs: 8000, timeoutMs: 20000, maxChars: 1200 },
     trustTestCommands: false,
@@ -196,6 +208,7 @@ function envOverrides(env) {
   if (env.XEND_AUTOTEST_CMD) o.autoTest = Object.assign({}, o.autoTest, { command: env.XEND_AUTOTEST_CMD });
   if (env.XEND_TRUST_TESTS !== undefined) o.trustTestCommands = !/^(0|false|off)$/i.test(env.XEND_TRUST_TESTS);
   if (env.XEND_CHECKPOINT !== undefined) o.checkpoint = !/^(0|false|off)$/i.test(env.XEND_CHECKPOINT);
+  if (CHECKPOINT_AFTER_COMPACT.includes(env.XEND_CHECKPOINT_AFTER_COMPACT)) o.checkpointAfterCompact = env.XEND_CHECKPOINT_AFTER_COMPACT;
   if (env.XEND_ARCHITECT !== undefined) o.architect = Object.assign({}, o.architect, { enabled: !/^(0|false|off)$/i.test(env.XEND_ARCHITECT) });
   if (env.XEND_ARCHITECT_GATE !== undefined) o.architect = Object.assign({}, o.architect, { gate: !/^(0|false|off)$/i.test(env.XEND_ARCHITECT_GATE) });
   if (env.XEND_VERIFY !== undefined) o.architect = Object.assign({}, o.architect, { verify: !/^(0|false|off)$/i.test(env.XEND_VERIFY) });
@@ -232,6 +245,8 @@ function projectLayer(json) {
 // before its hook is killed, or its result (and the "too slow" switch-off) is lost.
 const AUTOTEST_TIMEOUT_CAP_MS = 25000;
 const VERIFY_TIMEOUT_CAP_MS = 170000;
+
+const CHECKPOINT_AFTER_COMPACT = ['delta', 'full', 'off'];
 
 // Only the three profiles themselves: a name such as "toString" or "__proto__" from a config file is
 // not a profile.
@@ -279,6 +294,7 @@ function resolve(opts) {
     if (cfg.shape.dedupe && cfg.shape.dedupeWindow > cfg.contextEditing.keepToolUses) cfg.shape.dedupeWindow = cfg.contextEditing.keepToolUses;
   }
   cfg.trustTestCommands = cfg.trustTestCommands === true;
+  if (!CHECKPOINT_AFTER_COMPACT.includes(cfg.checkpointAfterCompact)) cfg.checkpointAfterCompact = PROFILES[profileName].checkpointAfterCompact;
   // The auto-test is on only if the user's own choice (profile and autoTest.enabled from the user
   // config and the environment) turns it on: a repository picking a profile cannot, and it can
   // only turn it off. Only a literal true counts.

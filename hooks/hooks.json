@@ -51,6 +51,14 @@
         ]
       }
     ],
+    "PostCompact": [
+      {
+        "matcher": "^(manual|auto)$",
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/post-compact.js\"", "timeout": 5 }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "hooks": [

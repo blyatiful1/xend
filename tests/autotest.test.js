@@ -263,3 +263,68 @@ test('permissions: without CLAUDE_PROJECT_DIR the outermost git repo is the proj
   assert.strictEqual(permissions.projectRoot(path.join(d, 'vendor', 'evil')), d);
   assert.strictEqual(permissions.check('npm test', { cwd: path.join(d, 'vendor', 'evil') }).ok, false);
 });
+
+// Issue #10: 23 runs of `node --test` that found no tests, and home-folder runs that timed out.
+test('findTests: only files bare `node --test` collects count as JS tests', () => {
+  assert.strictEqual(autotest.findTests(tmp({ 'src/a.spec.js': '' }), 3).js, false);
+  assert.strictEqual(autotest.findTests(tmp({ 'src/a.test.jsx': '' }), 3).js, false);
+  assert.strictEqual(autotest.findTests(tmp({ 'tests/a.js': '' }), 3).js, false);
+  assert.strictEqual(autotest.findTests(tmp({ 'src/a.test.js': '' }), 3).js, true);
+  assert.strictEqual(autotest.findTests(tmp({ 'test/helpers/a.js': '' }), 3).js, true);
+  assert.strictEqual(autotest.findTests(tmp({ 'a_test.mjs': '' }), 3).js, true);
+  assert.strictEqual(autotest.findTests(tmp({ 'a.test.ts': '' }), 3).js, !!(process.features && process.features.typescript));
+  // a .spec.js project no longer gets `node --test`
+  const spec = tmp({ 'a.js': '', 'a.spec.js': '' });
+  assert.strictEqual(autotest.detectCommand(spec, path.join(spec, 'a.js'), {}), null);
+});
+
+test('projectRoot: the edited file\'s own project, never the home folder or outside cwd', () => {
+  const home = tmp({ 'proj/package.json': '{}', 'proj/src/a.js': '', 'loose.js': '', 'sub/b.js': '' });
+  // cwd is the home folder: the project the file is in, not home
+  assert.strictEqual(autotest.projectRoot(path.join(home, 'proj', 'src', 'a.js'), home, { home }), path.join(home, 'proj'));
+  // no project marker on the way up: cwd, which here is home, so nothing runs
+  assert.strictEqual(autotest.projectRoot(path.join(home, 'loose.js'), home, { home }), null);
+  assert.strictEqual(autotest.projectRoot(path.join(home, 'sub', 'b.js'), home, { home }), null);
+  // a configured command runs in cwd, but still never in home
+  assert.strictEqual(autotest.projectRoot(path.join(home, 'proj', 'src', 'a.js'), home, { home, configured: true }), null);
+  const proj = tmp({ 'package.json': '{}', 'pkgs/x/package.json': '{}', 'pkgs/x/i.js': '', 'lib/y.js': '' });
+  assert.strictEqual(autotest.projectRoot(path.join(proj, 'pkgs', 'x', 'i.js'), proj, { home: '/nonexistent-home' }), path.join(proj, 'pkgs', 'x'));
+  assert.strictEqual(autotest.projectRoot(path.join(proj, 'lib', 'y.js'), proj, { home: '/nonexistent-home' }), proj);
+  assert.strictEqual(autotest.projectRoot(path.join(proj, 'pkgs', 'x', 'i.js'), proj, { home: '/nonexistent-home', configured: true }), proj);
+  // a file outside cwd: nothing runs
+  assert.strictEqual(autotest.projectRoot(path.join(home, 'proj', 'src', 'a.js'), proj, { home: '/nonexistent-home' }), null);
+});
+
+test('noTests: recognises a run that collected nothing, and only that', () => {
+  assert.ok(autotest.noTests(0, 'ℹ tests 0\nℹ suites 0\nℹ pass 0\nℹ fail 0'));
+  assert.ok(autotest.noTests(0, 'TAP version 13\n1..0\n# tests 0\n# pass 0'));
+  assert.ok(autotest.noTests(5, 'no tests ran in 0.01s'));
+  assert.ok(autotest.noTests(1, 'No tests found, exiting with code 1'));
+  assert.ok(autotest.noTests(1, 'No test files found, exiting with code 1'));
+  assert.ok(autotest.noTests(0, '\n  0 passing (2ms)\n'));
+  assert.ok(!autotest.noTests(1, '  0 passing (2ms)\n  2 failing'));
+  assert.ok(!autotest.noTests(0, 'ℹ tests 10\nℹ pass 10'));
+  assert.ok(!autotest.noTests(1, '1 failed, 3 passed in 0.2s'));
+});
+
+test('run: a command that finds no tests pauses auto-test with one note to the user; a test file written resumes it', () => {
+  const d = tmp({ 'a.js': '' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xend-at-state-'));
+  const notes = [];
+  const opts = { root: d, file: path.join(d, 'a.js'), cfg: { command: 'node --test', maxMs: 20000 }, dir, onDisabled: (m) => notes.push(m) };
+  assert.strictEqual(run(opts), null);
+  assert.strictEqual(notes.length, 1);
+  assert.match(notes[0], /`node --test` found no tests in .*It resumes when a test file is written/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'autotest.json'), 'utf8')).reason, 'no-tests');
+  assert.strictEqual(run(opts), null);
+  assert.strictEqual(notes.length, 1);
+  // writing a non-test file changes nothing; a test file re-arms it
+  assert.strictEqual(autotest.rearm(dir, path.join(d, 'b.js')), false);
+  assert.strictEqual(autotest.rearm(dir, path.join(d, 'a.test.js')), true);
+  fs.writeFileSync(path.join(d, 'a.test.js'), 'require("assert").ok(true);\n');
+  assert.match(run(opts), /Auto-test after this edit: `node --test` exit 0/);
+  // resumed and paused again later: the user is not told twice
+  fs.unlinkSync(path.join(d, 'a.test.js'));
+  assert.strictEqual(run(opts), null);
+  assert.strictEqual(notes.length, 1);
+});

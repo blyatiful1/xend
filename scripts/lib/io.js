@@ -33,6 +33,13 @@ function estimateTokens(chars) {
   return Math.round((chars || 0) / 3.8);
 }
 
+// True inside a subagent. agent_id is set only there (agent_type alone also marks the main thread
+// of a `claude --agent` session). The transcript path is a fallback for payloads without agent_id;
+// it accepts both separators, since a Windows path never contains "/subagents/".
+function isSubagent(input) {
+  return !!(input && (input.agent_id || /[\\/]subagents[\\/]/.test(String(input.transcript_path || ''))));
+}
+
 function fmtInt(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
 
-module.exports = { readHookInput, writeHookOutput, debug, estimateTokens, fmtInt };
+module.exports = { readHookInput, writeHookOutput, debug, estimateTokens, fmtInt, isSubagent };

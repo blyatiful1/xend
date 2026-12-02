@@ -45,6 +45,14 @@ test('record-edit: the main thread of a `claude --agent` session (agent_type, no
   assert.equal(hook('record-edit.js', Object.assign({}, input, { agent_id: 'sub-1' }), { XEND_TRUST_TESTS: '1' }), null);
 });
 
+test('record-edit: with the home folder as cwd, tests run only in a project around the edited file', () => {
+  const home = tmp(Object.assign({}, PASSING, { 'proj/package.json': '{}', 'proj/b.js': '', 'proj/b.test.js': 'require("assert").ok(true);\n' }));
+  const input = { hook_event_name: 'PostToolUse', session_id: 's-home', cwd: home, tool_name: 'Edit', tool_use_id: 't1', tool_input: { file_path: path.join(home, 'a.js') } };
+  assert.equal(hook('record-edit.js', input, { XEND_TRUST_TESTS: '1', HOME: home }), null);
+  const out = hook('record-edit.js', Object.assign({}, input, { tool_input: { file_path: path.join(home, 'proj', 'b.js') } }), { XEND_TRUST_TESTS: '1', HOME: home });
+  assert.match(out.hookSpecificOutput.additionalContext, /Auto-test after this edit: `node --test --test-reporter=spec` exit 0/);
+});
+
 test('record-edit: without permission the user gets a one-line note and the model gets nothing', () => {
   const d = tmp(PASSING);
   const out = hook('record-edit.js', { hook_event_name: 'PostToolUse', session_id: 's2', cwd: d, tool_name: 'Edit', tool_use_id: 't1',
