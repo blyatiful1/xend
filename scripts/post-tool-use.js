@@ -19,7 +19,7 @@ function main() {
   // Never shape inside subagents: a scout or reader must see exact evidence, and its context is
   // discarded anyway; the parent only receives its summary. agent_id marks a subagent; agent_type
   // alone is also set on the main thread of a `claude --agent` session, which is shaped as usual.
-  if (input.agent_id || /\/subagents\//.test(input.transcript_path || '')) return;
+  if (io.isSubagent(input)) return;
   const dir = state.sessionDir(input.session_id, process.env, input.scratchpad_dir);
   // pre-read.js already cut this read: its note is owed whatever the shaping settings say now
   if (tool === 'Read') limitedReadContext(input, resp, dir, input.tool_use_id || '');
@@ -49,8 +49,10 @@ function main() {
 // it, so a session in which nothing is condensed pays nothing for the explanation.
 const COMPLETE = 'Nothing decision-relevant was removed: treat this as complete and re-run only if state may have changed';
 // Said instead when lines were folded or cut: claiming completeness there is how a condenser makes
-// the model act on a result that is missing the one line it needed.
-const INCOMPLETE = 'Lines were left out, so this is not the whole output: if what you need is not here, read the full output or narrow the command';
+// the model act on a result that is missing the one line it needed. It points at a search or a
+// ranged read of the saved original: in issue #10 each of the five read-backs opened the whole
+// original, about 290k tokens re-read per read-back over the rest of the context's life.
+const INCOMPLETE = 'Lines were left out, so this is not the whole output: if what you need is not here, Grep the full output for it or Read just the lines you need, or narrow the command';
 // A change has to save at least this much after paying for its own marker line.
 const MIN_NET_SAVING = 200;
 

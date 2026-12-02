@@ -116,7 +116,7 @@ function build(cfg, opts) {
   for (const l of lean.parts) parts.push(l);
   if (archOn) parts.push(architectText(opts.cliPath, cfg.architect.gate !== false));
   if (delegateOn) parts.push(DELEGATE);
-  if (opts.checkpoint) parts.push('Checkpoint from before the reset:\n' + opts.checkpoint.trim());
+  if (opts.checkpoint) parts.push((opts.checkpointHeader || 'Checkpoint from before the reset:') + '\n' + opts.checkpoint.trim());
   return parts.join('\n\n');
 }
 

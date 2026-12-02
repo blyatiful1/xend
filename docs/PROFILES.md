@@ -5,7 +5,7 @@ xend resolves its configuration in this order (later wins):
 1. profile defaults (`lite`, `balanced`, `aggressive`), see `scripts/lib/config.js`
 2. `~/.config/xend/config.json` (user; `$XDG_CONFIG_HOME/xend/config.json` when set)
 3. the nearest `.xend.json` walking up from the working directory (project)
-4. environment variables: `XEND_PROFILE`, `XEND_TERSE`, `XEND_SHAPE=0`, `XEND_SHAPE_MAX_CHARS`, `XEND_DEDUPE=0`, `XEND_DELEGATION=0`, `XEND_CHECKPOINT=0`, `XEND_READING=0`, `XEND_AUTOTEST=0|1`, `XEND_AUTOTEST_CMD=<allowlisted command>`, and per-transform kill switches `XEND_SHAPE_TESTRUNNERS=0`, `XEND_SHAPE_PKG=0`, `XEND_SHAPE_HEADTAIL=0`, `XEND_SHAPE_ANSI=0`, `XEND_SHAPE_MCP=0`, plus the lean-rules switches `XEND_PONYTAIL=off|lite|full|ultra`, `XEND_PONYTAIL_TEXT=adapted|upstream`, `XEND_UPSTREAM_PONYTAIL=auto|yield|ignore`, `XEND_PONYTAIL_STRICT=1`, the delegate switch `XEND_DELEGATE=0|1` (overrides `delegate`), and the architect switches `XEND_ARCHITECT=0|1` (overrides `architect.enabled`), `XEND_VERIFY=0` (disables the `SubagentStop` verifier), `XEND_ARCHITECT_GATE=0` (disables the `PreToolUse` gate)
+4. environment variables: `XEND_PROFILE`, `XEND_TERSE`, `XEND_SHAPE=0`, `XEND_SHAPE_MAX_CHARS`, `XEND_DEDUPE=0`, `XEND_DELEGATION=0`, `XEND_CHECKPOINT=0`, `XEND_CHECKPOINT_AFTER_COMPACT=delta|full|off`, `XEND_READING=0`, `XEND_AUTOTEST=0|1`, `XEND_AUTOTEST_CMD=<allowlisted command>`, and per-transform kill switches `XEND_SHAPE_TESTRUNNERS=0`, `XEND_SHAPE_PKG=0`, `XEND_SHAPE_HEADTAIL=0`, `XEND_SHAPE_ANSI=0`, `XEND_SHAPE_MCP=0`, plus the lean-rules switches `XEND_PONYTAIL=off|lite|full|ultra`, `XEND_PONYTAIL_TEXT=adapted|upstream`, `XEND_UPSTREAM_PONYTAIL=auto|yield|ignore`, `XEND_PONYTAIL_STRICT=1`, the delegate switch `XEND_DELEGATE=0|1` (overrides `delegate`), and the architect switches `XEND_ARCHITECT=0|1` (overrides `architect.enabled`), `XEND_VERIFY=0` (disables the `SubagentStop` verifier), `XEND_ARCHITECT_GATE=0` (disables the `PreToolUse` gate)
 5. session overrides set by skills (`/xend:terse off`, `/xend:ponytail ultra`, `/xend:plan off|on` and friends), stored in the session state directory
 
 Any layer may set `"profile"` and override individual keys. Example `.xend.json` for a repo whose test output is the signal you want to keep in full:
@@ -33,10 +33,11 @@ Any layer may set `"profile"` and override individual keys. Example `.xend.json`
 | `shape.readLimitMinLines` (PreToolUse: unranged Read of a file with at least N lines becomes a ranged read of `readLimit` lines) | off | off | 800 lines, limit 250 |
 | `shape.mcp` (shape MCP tool text results) | off | off | on |
 | `delegation` (kept for configs that set it; the session block no longer advertises subagents) | on | on | on |
-| `autoTest.enabled` (after an Edit/MultiEdit in the main session, run the project's quick tests and attach the result so the model skips its own test turn; allowlisted commands only, and only one Claude Code would run without asking: an allow rule matches it, the session is in `bypassPermissions` mode, or `trustTestCommands` is on; a deny or ask rule always wins; switched off for the session when a run exceeds `autoTest.maxMs`) | off | on | on |
-| `autoTest.command` (empty = detect: pytest when Python tests exist, else `npm test` with a real test script, else `node --test` with `*.test.js` files) / `maxMs` / `timeoutMs` (capped at 25 s, under the hook's 30 s) / `maxChars` | `''` / 8000 / 20000 / 1200 | same | same |
+| `autoTest.enabled` (after an Edit/MultiEdit in the main session, run the project's quick tests and attach the result so the model skips its own test turn; allowlisted commands only, and only one Claude Code would run without asking: an allow rule matches it, the session is in `bypassPermissions` mode, or `trustTestCommands` is on; a deny or ask rule always wins; switched off for the session when a run exceeds `autoTest.maxMs`, paused until a test file is written when the command finds no tests) | off | on | on |
+| `autoTest.command` (empty = detect: pytest when Python tests exist, else `npm test` with a real test script, else `node --test` with files it collects: `*.test.js`, `*-test.js`, `*_test.js`, `test-*.js`, `test.js`, `test/**/*.js`, never `*.spec.js`; run in the edited file's own project, never the home folder) / `maxMs` / `timeoutMs` (capped at 25 s, under the hook's 30 s) / `maxChars` | `''` / 8000 / 20000 / 1200 | same | same |
 | `trustTestCommands` (let hooks run the detected test command, and SubagentStop's re-runs, without an allow rule; `XEND_TRUST_TESTS=1`) | false | false | false |
-| `checkpoint` (PreCompact checkpoint, re-injected on compact/clear) | on | on | on |
+| `checkpoint` (written at PreCompact and handed to the summariser; re-injected on clear, and on compact as set below; never in subagents) | on | on | on |
+| `checkpointAfterCompact` (after a compaction, `delta` re-injects only the checkpoint items the summary does not mention, `full` all of them, `off` none; `XEND_CHECKPOINT_AFTER_COMPACT`) | `delta` | `delta` | `delta` |
 | `contextEditing` (server-side clearing of old tool results via `CLAUDE_CODE_EXTRA_BODY`) | off | off | on: trigger 110k input tokens, keep 12 tool uses, clear at least 40k |
 | `delegate` (long-session mode: each self-contained subtask goes to the lean `xend-subtask` agent, so the main context stays small; opt-in: XEND_DELEGATE=1, .xend.json, or /xend:delegate on; architect mode takes precedence; docs/RESEARCH.md H27) | false | false | false |
 | `architect.enabled` (plan-then-build: the main model plans, cheap subagents build in disposable contexts) (opt-in: XEND_ARCHITECT=1, .xend.json, or /xend:plan on; docs/ARCHITECTURE.md L7) | false | false | false |
@@ -65,10 +66,13 @@ Per-session files live in the first of: `$XEND_STATE_DIR/<session-id>`, `<scratc
 | `config.json` | the configuration resolved at session start (per-call hooks read this instead of walking the filesystem) |
 | `dedupe.json` | registry of recent Bash commands and output hashes; reset on compact/clear |
 | `edits.jsonl` | files touched by Edit/Write, recorded exactly (the transcript is written with a lag) |
-| `autotest.json` | the auto-test's last result signature, run count, and whether it switched itself off (slow suite, missing runner) |
+| `autotest.json` | the auto-test's last result signature, run count, and whether it switched itself off (slow suite, missing runner) or paused (no tests found) |
 | `tool-autotest-<id>.txt` | full output of an auto-test run whose note was capped |
 | `shaping.jsonl` | one record per shaped result (chars before/after, transform kinds) and one per recovery (the model read a persisted original) |
-| `checkpoint.md` | written by the PreCompact hook and by `/xend:checkpoint`; re-injected after compact/clear |
+| `checkpoint.md` | written by the PreCompact hook and by `/xend:checkpoint`; re-injected after `/clear` |
+| `checkpoint.json` | the checkpoint's facts (files edited since the last compaction, commands, branch, notes, plan), written at PreCompact; what is compared with the summary after a compaction |
+| `summary.md`, `compact.json` | Claude Code's last compaction summary (from the PostCompact hook) and the times of the last PreCompact and PostCompact |
+| `compactions.jsonl` | one row per compaction: where the summary came from, its size, the size of the summariser instructions and of what was re-injected |
 | `session.json` | overrides set by skills for this session |
 | `plan.json` | the architect plan: goal, project verify command, tasks with their runtime status, attempts, verified flag, scope warnings (`docs/ARCHITECTURE.md` L7) |
 | `agents.json` | launch registry written by `scripts/agent-launch.js` at `PostToolUse(Agent)`: `agentId -> { taskId, subagentType, prompt, toolUseId }`, capped at 200 entries; lets `SubagentStop` recover a task id even when the subagent's own transcript was never written to disk |
@@ -95,7 +99,7 @@ minutes, which pays off only when you pause more than 5 minutes between turns.
 | `bashOutputMaxChars` | 20000 | native head-only cap (default 30,000); the full output is still persisted to a file by Claude Code |
 | `env.MAX_MCP_OUTPUT_TOKENS` | `10000` | MCP results default to a 25,000-token cap |
 | `env.CLAUDE_CODE_EXTRA_BODY` | context editing body | only on `aggressive`; removed when switching back; each clearing pass re-caches the remaining context, so it pays off on sessions that continue about 20 or more turns after a pass |
-| `# Compact instructions` section in `~/.claude/CLAUDE.md` | with `--compact-instructions` | the native way to steer compaction (PreCompact hooks cannot): keep exact paths, commands, failing test names, decisions; drop narration |
+| `# Compact instructions` section in `~/.claude/CLAUDE.md` | with `--compact-instructions` | the native way to steer compaction for every session (xend's PreCompact hook adds the session's own files and commands): keep exact paths, commands, failing test names, decisions; drop narration |
 
 Project scope writes `.claude/settings.local.json` so experimental env vars never reach teammates through a committed file; `--scope project-shared` targets `.claude/settings.json` explicitly.
 

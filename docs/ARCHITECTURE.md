@@ -39,7 +39,7 @@ no database, and no dependency beyond Node.js 18+.
 | L1b Build less | Lazy-solution ladder: YAGNI, reuse, stdlib, native, one line; root-cause bug fixes | SessionStart `additionalContext` after upstream detection + `/xend:ponytail` | off in every profile since bench r8 (opt-in: `/xend:ponytail full`); the upstream-verbatim text is a further opt-in |
 | L2 Read less | Lossless-recoverable shaping of tool results | PostToolUse `updatedToolOutput` on Bash, Read, Grep, Glob, MCP tools | balanced |
 | L3 Delegate cheaply | Haiku/Sonnet builders for architect mode; scout, reader and reviewer are opt-in extras | `agents/*.md` (builders), `extras/agents/*.md` (copy to use) | builders listed in every profile; extras off |
-| L4 Keep context lean | Checkpoints around `/clear` and compaction; turn-economy work rule | PreCompact hook, SessionStart(`compact|clear`), `/xend:checkpoint` | balanced |
+| L4 Keep context lean | Checkpoints through compaction (to the summariser, then only what the summary lacks) and around `/clear`; turn-economy work rule | PreCompact and PostCompact hooks, SessionStart(`compact|clear`), `/xend:checkpoint` | balanced |
 | L4b Save turns | Run the project's quick tests after an Edit and attach the result, so the model does not spend a turn running them | PostToolUse(`Edit|MultiEdit`) `additionalContext` (`scripts/record-edit.js`, `scripts/lib/autotest.js`) | balanced, aggressive |
 | L5 Native levers | Effort, auto-compact window, bash output cap, prompt-cache TTL, tool search, MCP output cap | `/xend:setup <profile>` writes `settings.json` keys (with backup) | opt-in |
 | L6 Server-side masking | Anthropic context editing (`clear_tool_uses`) enabled through `CLAUDE_CODE_EXTRA_BODY` | settings `env` written by `/xend:setup` | aggressive (experimental; strongest external evidence, but each pass re-caches the remaining context) |
@@ -79,7 +79,7 @@ Invariants:
 - Past `shape.maxChars`, generic output and searches (`grep`, `rg`, `git grep`) are reduced in order, stopping as soon as they fit: grep hits with the same text in one file merge onto one line listing every line number (`path:12,40,77:text`, lossless); when that folds away at least 30% of the lines, lines that differ only in numbers or ids keep their first and last occurrence with a count (logs, not source code); then a head and tail cut that keeps the error lines from the middle, up to a quarter of the budget.
 - A marker line is always present when anything changed. It says the result is complete only when nothing but drop-list noise was removed (progress, repeats, passing-test rows, install chatter, JSON whitespace, merged hits); after folding or cutting it says lines were left out and always names the full original. Otherwise it names a recovery path when at least 2,000 characters were removed (a path invites a re-read). A change that does not save at least 200 characters after paying for its own marker is not made.
 - Shaping never calls a model. Transforms are deterministic string operations (masking, not summarizing).
-- Nothing is shaped inside subagents; their evidence must be exact and their context is discarded anyway.
+- Nothing is shaped inside subagents; their evidence must be exact and their context is discarded anyway. No xend hook acts inside a subagent except the edit log, which tags its rows (`agent_id` set, or a `subagents` folder in the transcript path with either separator).
 - The hook exits 0 and prints nothing when it has nothing to change; it never blocks a tool.
 - The resolved configuration is cached in session state at SessionStart so per-call hooks do no filesystem walk.
 - Time budget: < 50 ms typical; hard timeout 10 s in `hooks.json`.
@@ -124,8 +124,39 @@ holds by construction; `tests/ponytail.test.js` asserts it across the full
 (channel × mode × level × upstream switch × text) matrix. A detection failure degrades to "not
 installed", which costs a visible duplicate at worst, never a silently missing ruleset.
 
-On `SessionStart(source: compact|clear)` the block is re-injected together with the session's checkpoint
-if one exists. `resume` is not matched: the block is already in the resumed history.
+On `SessionStart(source: compact|clear)` the block is re-injected. `resume` is not matched: the
+block is already in the resumed history. Inside a subagent nothing is injected: a subagent gets no
+block when it starts (SessionStart does not fire there), its brief holds what it needs, and its
+hooks share the parent's state directory, so a subagent's compaction used to overwrite the parent's
+checkpoint and receive the parent's requests and files (issue #10: 110 subagent compactions each
+got a checkpoint and a block, 5.9 M tokens).
+
+### The checkpoint in sessions that compact often
+
+Whatever is injected right after a compaction is re-read on every call until the next one. In 26
+field sessions of a multi-day orchestrator (issue #10) the checkpoint re-injected after each of
+67 compactions was the largest cost, 9.0 M tokens, much of it repeating Claude Code's own summary:
+the file list covered the whole session as absolute paths, and the previous summary turned up
+among the "recent requests". So the checkpoint now travels with the compaction:
+
+1. `PreCompact` (`scripts/pre-compact.js`) builds it from the transcript and the edit log: files
+   edited since the previous PreCompact (relative to the project, subagent edits left out),
+   verification commands, recent requests (Claude Code's summaries and sidechain records are not
+   requests), branch, the user's notes and the plan. It writes `checkpoint.md` (for `/clear`) and
+   `checkpoint.json`, and prints the files and commands as plain stdout, which Claude Code passes
+   to the summariser as instructions, so they land in the summary it re-injects anyway.
+2. `PostCompact` (`scripts/post-compact.js`) saves `compact_summary`.
+3. `SessionStart(compact)` re-injects only the checkpoint items the summary does not mention (a
+   file counts as mentioned when its path or file name appears, a command when it or its first 40
+   characters do), plus notes and plan, under "Checkpoint items the compaction summary does not
+   mention". Usually that is nothing. If PostCompact has not run yet, the summary is read from the
+   transcript's tail (the newest `isCompactSummary` record newer than the PreCompact); with
+   neither, every item comes back, as before. `checkpointAfterCompact: full|off` switches the
+   comparison off or the re-injection off. Each compaction appends one row to `compactions.jsonl`
+   (summary source and size, instruction and injection sizes), so the effect can be measured.
+
+`SessionStart(clear)` re-injects `checkpoint.md` in full, since nothing else carries the facts
+across a `/clear`.
 
 ## Auto-test after an edit (L4b)
 
@@ -140,8 +171,14 @@ mechanically. `scripts/record-edit.js` (PostToolUse on `Edit|MultiEdit`, main se
 1. picks a command: a configured `autoTest.command` (user config or environment only, never a
    repository's `.xend.json`), else `python3 -m pytest -q --tb=no -rfE -p no:cacheprovider` when
    Python tests exist within three directory levels, else `npm test --silent` when `package.json`
-   defines a real test script, else `node --test --test-reporter=spec` when `*.test.js` files
-   exist. Documentation edits never trigger a run. Every command, configured ones included, must
+   defines a real test script, else `node --test --test-reporter=spec` when files bare `node --test`
+   collects exist (`*.test.js`, `*-test.js`, `*_test.js`, `test-*.js`, `test.js`, `.js` under a
+   `test` folder, the `.ts` forms where Node strips types; never `*.spec.js`, which it does not
+   collect). Documentation edits never trigger a run. It runs in the edited file's own project: the
+   nearest folder at or above the file, up to the session's cwd, with a project marker
+   (`package.json`, `pyproject.toml`, `.git`, ...), else cwd; never when that is the home folder or
+   a filesystem root, where a runner would walk and execute every project below it, and never for
+   a file outside cwd. A configured command runs in cwd. Every command, configured ones included, must
    pass `verify.commandAllowed` (the same allowlist of runners and flags the SubagentStop verifier
    uses);
 2. asks `scripts/lib/permissions.js` whether Claude Code would run it without a prompt, since a
@@ -159,7 +196,10 @@ mechanically. `scripts/record-edit.js` (PostToolUse on `Edit|MultiEdit`, main se
 3. runs it without a shell (argv from `verify.parseCommand`), with a hard timeout (20 s, capped
    at 25 s under the hook's 30 s), and switches itself off for the session when a run takes
    longer than `autoTest.maxMs` (8 s), saying so once; a missing runner (exit 127) switches it
-   off quietly;
+   off quietly; a command that finds no tests (pytest exit 5, `tests 0` from `node --test`, jest's
+   and vitest's "no tests found", mocha's "0 passing") pauses it until a test file is written, with
+   one `systemMessage` to the user per session (issue #10: 23 runs found nothing, 22 of them
+   reported as "same result");
 4. hands the model one `additionalContext` note: the command, exit code, the failure lines and
    summary (passing rows and runtime stack frames dropped, capped at 1,200 characters, original
    saved when longer), and on a pass "do not re-run it to confirm". A result identical to the

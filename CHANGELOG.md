@@ -5,6 +5,46 @@ changes `scripts/`, `hooks/`, `agents/` or `skills/` bumps it.
 
 ## Unreleased
 
+Long sessions that compact often, from field data on 26 multi-day sessions (issue #10: xend came
+out at -0.10% of 15.3 B tokens, driven by what it injected after each compaction).
+
+### Compaction
+
+- The checkpoint now travels with the compaction. The PreCompact hook prints its files and
+  verification commands, and Claude Code passes that to the summariser as instructions. A new
+  PostCompact hook saves the summary. Afterwards xend re-injects only the checkpoint items the
+  summary does not mention, plus the user's notes and the plan; usually nothing. If no summary is
+  visible yet, everything comes back as before. `checkpointAfterCompact` (`delta`, `full`, `off`;
+  `XEND_CHECKPOINT_AFTER_COMPACT`) picks the behaviour. Each compaction is logged to
+  `compactions.jsonl`. In the field data the full checkpoint after 67 compactions cost 9.0 M tokens.
+- The checkpoint lists files edited since the last compaction, relative to the project, instead of
+  every file of the session as an absolute path. Claude Code's previous summary no longer appears
+  among the "recent requests", and subagent edits stay out of the parent's list.
+- `/clear` still re-injects the checkpoint in full.
+
+### Subagents
+
+- No session block, checkpoint or summary inside a subagent. Its compaction used to get both
+  (5.9 M tokens over 110 subagent compactions), overwrite the parent's checkpoint with the
+  parent's requests and files, and reset the parent's dedupe registry.
+- The subagent check also matches Windows transcript paths; `agent_id` was the only guard that
+  worked there.
+
+### Auto-test
+
+- Runs in the edited file's own project (the nearest folder with `package.json`, `pyproject.toml`,
+  `.git`, ... up to the cwd), never in the home folder or a filesystem root, and never for a file
+  outside the cwd. With the home folder as cwd, `node --test` walked every project under home and
+  timed out.
+- `node --test` is chosen only when files it actually collects exist; `*.spec.js` and `.jsx/.tsx`
+  no longer count. A command that finds no tests pauses auto-test until a test file is written and
+  tells the user once. In the field data 23 runs found nothing, and 22 were reported as "same result".
+
+### Shaping
+
+- A cut result's marker suggests grepping the saved original or reading the lines needed, not
+  reading all of it.
+
 ### Bench
 
 - `session-deps-16`: a long session whose later steps depend on rules and facts given only in the

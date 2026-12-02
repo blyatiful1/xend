@@ -83,8 +83,10 @@ documentation:
   longer than five minutes the whole context is written again. `/xend:stats --cache-ttl` tells you
   which way your own sessions lean. Use 5 minutes for `claude -p`, scripts and CI.
 - **End a task with `/clear`, not `/compact`.** Compaction re-reads the whole conversation and
-  starts the cache cold. xend saves a checkpoint (edited files, test commands, decisions) and puts
-  it back after `/clear`, so the next task starts small without starting blind.
+  starts the cache cold. Run `/xend:checkpoint` first: xend puts the checkpoint (edited files, test
+  commands, decisions) back after `/clear`, so the next task starts small without starting blind.
+  In a session that runs for hours and compacts on its own, xend hands the same facts to the
+  compaction summary and afterwards re-injects only what the summary left out.
 - **Don't switch model or effort mid-session.** A model switch, and on most models an effort
   change, invalidates the cache, so the next turn pays for the whole context again.
 - **Approve your test command once** with "don't ask again". xend then runs your quick tests
@@ -108,7 +110,7 @@ documentation:
 | Say less | caveman-compatible terse style (`lite`, `full`, `ultra`); code, commands, paths, errors and numbers stay exact, and anything written to files, commits or PRs stays in normal prose | session block, `/xend:terse` |
 | Take fewer turns | after an `Edit`, run the project's quick tests and hand the result to the model with the edit, so it does not spend a turn running them; only a command Claude Code would run without asking (an allow rule such as `Bash(npm test:*)`, which approving the command once with "don't ask again" writes), bounded, and off when the suite is slow; a work rule against read-backs and searches for files the task already names | PostToolUse hook, session block |
 | Read less | deterministic, recoverable shaping of tool results: escape codes, progress bars, repeated lines, passing-test rows and install chatter removed; past the size limit, grep hits that repeat in a file merged onto one line with every line number, log lines that differ only in numbers folded to the first and last with a count, and only then a head and tail cut that keeps the error lines from the middle, with the original saved and named; byte-identical command re-runs shortened; grep/glob lists capped with truthful totals; every marker explains itself and says whether anything was left out | PostToolUse hook (`updatedToolOutput`) |
-| Reset cheaply | a checkpoint (edited files, verification commands, decisions) written before compaction and re-injected after `/compact` or `/clear`, so `/clear` becomes the default way to end a task | PreCompact hook, `/xend:checkpoint` |
+| Survive compaction | a checkpoint (files edited since the last compaction, verification commands, decisions) handed to Claude Code's summariser before each compaction; afterwards only what the summary does not mention is re-injected, so a session that compacts often does not re-read it twice; after `/clear` it comes back in full; nothing of it in subagents | PreCompact and PostCompact hooks, `/xend:checkpoint` |
 | Native levers | Bash output cap, MCP output cap, a `# Compact instructions` section, and (aggressive) Anthropic's server-side clearing of old tool results; which prompt-cache lifetime is cheaper for you, replayed from your own transcripts | `/xend:setup`, `/xend:doctor`, `/xend:stats --cache-ttl` |
 | Keep long sessions small (opt-in) | delegate mode: one more paragraph in the session block tells the main session to hand each self-contained subtask to `xend-subtask`, a lean agent on the caller's model (Bash, Read, Edit, Write, Grep, Glob; a three-line report), and to answer quick questions itself | `/xend:delegate on`, `XEND_DELEGATE=1` |
 | Opt-in | lean build rules adapted from ponytail (`/xend:ponytail full`); architect mode, where the main model plans and verified Haiku/Sonnet builders implement (`/xend:plan on`); Haiku scout/reader and Sonnet reviewer agents (`extras/agents/`, copy to use) | [measured below](#tested-and-left-out) |
