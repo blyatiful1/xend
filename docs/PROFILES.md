@@ -99,6 +99,7 @@ minutes, which pays off only when you pause more than 5 minutes between turns.
 | `bashOutputMaxChars` | 20000 | native head-only cap (default 30,000); the full output is still persisted to a file by Claude Code |
 | `env.MAX_MCP_OUTPUT_TOKENS` | `10000` | MCP results default to a 25,000-token cap |
 | `env.CLAUDE_CODE_EXTRA_BODY` | context editing body | only on `aggressive`; removed when switching back; each clearing pass re-caches the remaining context, so it pays off on sessions that continue about 20 or more turns after a pass |
+| `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` | with `--compact-window <size>` only (`auto` removes it) | the auto-compact window, never set by a profile: run `/xend:stats --compact-window` first to see what each size costs and how often it compacts; this variable overrides `/autocompact` and reaches subagents |
 | `# Compact instructions` section in `~/.claude/CLAUDE.md` | with `--compact-instructions` | the native way to steer compaction for every session (xend's PreCompact hook adds the session's own files and commands): keep exact paths, commands, failing test names, decisions; drop narration |
 
 Project scope writes `.claude/settings.local.json` so experimental env vars never reach teammates through a committed file; `--scope project-shared` targets `.claude/settings.json` explicitly.

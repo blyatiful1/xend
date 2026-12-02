@@ -4,6 +4,8 @@
 //   node setup.js <lite|balanced|aggressive> [--scope user|project|project-shared] [--dry-run] [--undo]
 //                 [--with-recommended] [--compact-instructions] [--install-ponytail]
 //   node setup.js                  (no arguments) a dry run of balanced
+//   node setup.js --compact-window <200k|600000|1M|auto> [--scope ...] [--dry-run]
+//                 sets (auto: removes) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, with or without a profile
 // Conservative by design: only keys with a clear, evidence-backed effect are written, an existing
 // file is always backed up first, and a file that does not parse is never overwritten.
 const fs = require('fs');
@@ -17,6 +19,7 @@ const config = require('./lib/config.js');
 const { execFileSync } = require('child_process');
 // setup.js is also required by tests (planChanges, readSettings); main() only runs as a script.
 const ponytailLib = require('./lib/ponytail.js');
+const compactwindow = require('./lib/compactwindow.js');
 
 const PONYTAIL_INSTALL = [
   ['claude', ['plugin', 'marketplace', 'add', 'DietrichGebert/ponytail']],
@@ -130,6 +133,23 @@ function planChanges(profileName, cfg, current, withRecommended) {
   return changes;
 }
 
+// --compact-window: the environment variable wins over /autocompact (modelSettings) and the
+// autoCompactWindow setting, and reaches subagents too. `auto` removes it.
+function compactWindowChange(raw, current) {
+  const w = compactwindow.parseWindow(raw);
+  if (w === null || (w !== 'auto' && w < compactwindow.MIN_WINDOW)) {
+    return { error: 'invalid --compact-window ' + JSON.stringify(raw === undefined ? '' : raw) + ': give a size of at least 100k (200k, 600000, 1M) or auto' };
+  }
+  const key = compactwindow.ENV_KEY;
+  const env = current && current.env && typeof current.env === 'object' ? current.env : {};
+  if (w === 'auto') {
+    if (env[key] === undefined) return { change: null, note: key + ' is not set in this file; the window is already auto unless another settings file or /autocompact sets one' };
+    return { change: { path: ['env', key], value: undefined, reason: 'back to auto (400k on 1M-context models), or what /autocompact saved' } };
+  }
+  if (String(env[key]) === String(w)) return { change: null, note: key + ' is already ' + w };
+  return { change: { path: ['env', key], value: String(w), reason: 'compact near ' + compactwindow.label(compactwindow.compactAt(w)) + '; overrides /autocompact and reaches subagents' } };
+}
+
 function apply(obj, changes) {
   const out = JSON.parse(JSON.stringify(obj || {}));
   for (const c of changes) {
@@ -153,6 +173,8 @@ function main() {
   const withRecommended = args.includes('--with-recommended');
   const compactInstructions = args.includes('--compact-instructions');
   const installPonytail = args.includes('--install-ponytail');
+  const cwIdx = args.indexOf('--compact-window');
+  const compactWindowArg = cwIdx >= 0 ? (args[cwIdx + 1] === undefined || args[cwIdx + 1].startsWith('--') ? '' : args[cwIdx + 1]) : null;
   const cwd = process.cwd();
   const file = settingsPath(scope, cwd);
   // /xend:setup with no arguments previews the default profile and changes nothing
@@ -174,9 +196,15 @@ function main() {
     console.log('restored ' + file + ' from ' + latest + (kept ? ' (the replaced file is kept at ' + kept + ')' : ''));
     return;
   }
+  if (compactWindowArg !== null && compactwindow.parseWindow(compactWindowArg) === null) {
+    console.log(compactWindowChange(compactWindowArg, {}).error);
+    process.exitCode = 1;
+    return;
+  }
   if (!profileName) {
+    if (compactWindowArg !== null) return setCompactWindowOnly(file, compactWindowArg, dry);
     if (compactInstructions) appendCompactInstructions(dry);
-    if (!compactInstructions && !installPonytail) { console.log('usage: setup.js <lite|balanced|aggressive> [--scope user|project|project-shared] [--dry-run] [--with-recommended] [--compact-instructions] [--install-ponytail] [--undo]'); process.exitCode = 1; }
+    if (!compactInstructions && !installPonytail) { console.log('usage: setup.js <lite|balanced|aggressive> [--scope user|project|project-shared] [--dry-run] [--with-recommended] [--compact-instructions] [--install-ponytail] [--compact-window <size|auto>] [--undo]'); process.exitCode = 1; }
     if (installPonytail) ponytailStep('balanced', cwd, true, dry);
     return;
   }
@@ -213,6 +241,13 @@ function main() {
   const cfg = config.PROFILES[profileName];
   const current = settingsRead.value;
   const changes = planChanges(profileName, cfg, current, withRecommended);
+  if (compactWindowArg !== null) {
+    const cw = compactWindowChange(compactWindowArg, current);
+    if (cw.error) { console.log(cw.error); process.exitCode = 1; return; }
+    if (cw.change) changes.push(cw.change);
+    else console.log(cw.note);
+    compactWindowShellNote();
+  }
   if (!changes.length) { console.log('no native settings changes for this profile' + (withRecommended ? '' : ' (add --with-recommended for bashOutputMaxChars and MAX_MCP_OUTPUT_TOKENS; --compact-instructions for a CLAUDE.md compaction section)')); return; }
   console.log('settings file: ' + file);
   for (const c of changes) console.log('  ' + (c.value === undefined ? 'remove ' : 'set ') + c.path.join('.') + (c.value === undefined ? '' : ' = ' + (typeof c.value === 'string' ? c.value : JSON.stringify(c.value))) + '   # ' + c.reason);
@@ -225,6 +260,35 @@ function main() {
   console.log('written. Restart Claude Code for env changes to take effect. Undo with: /xend:setup --undo');
 }
 
+function compactWindowShellNote() {
+  const v = process.env[compactwindow.ENV_KEY];
+  if (v) console.log('note: ' + compactwindow.ENV_KEY + '=' + v + ' is set in the environment Claude Code was started from; it takes precedence over any settings file.');
+}
+
+function setCompactWindowOnly(file, raw, dry) {
+  const read = readSettings(file);
+  if (read.error) {
+    console.log('cannot parse ' + file + ' (' + read.error + '); nothing was changed. Fix or remove it, then run setup again.');
+    process.exitCode = 1;
+    return;
+  }
+  const cw = compactWindowChange(raw, read.value);
+  if (cw.error) { console.log(cw.error); process.exitCode = 1; return; }
+  compactWindowShellNote();
+  if (!cw.change) { console.log(cw.note); return; }
+  console.log('settings file: ' + file);
+  const c = cw.change;
+  console.log('  ' + (c.value === undefined ? 'remove ' : 'set ') + c.path.join('.') + (c.value === undefined ? '' : ' = ' + c.value) + '   # ' + c.reason);
+  if (dry) return;
+  let next = apply(read.value, [c]);
+  if (next.env && !Object.keys(next.env).length) delete next.env;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const b = backup(file);
+  if (b) console.log('backup: ' + b);
+  fs.writeFileSync(file, JSON.stringify(next, null, 2) + '\n');
+  console.log('written. Restart Claude Code for it to take effect. Undo with: /xend:setup --undo');
+}
+
 if (require.main === module) main();
 
-module.exports = { planChanges, readSettings, apply };
+module.exports = { planChanges, readSettings, apply, compactWindowChange };

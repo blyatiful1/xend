@@ -2,7 +2,7 @@
 // Claude Code session transcript (JSONL) discovery and streaming aggregation.
 //
 // Transcripts live at ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
-// (encoded cwd = absolute path with every '/' replaced by '-'). A single
+// (encoded cwd = absolute path with every non-alphanumeric character as '-'). A single
 // assistant "turn" (one model call) is usually split across several JSONL
 // lines that share the same message.id — one line per content block
 // (thinking / text / tool_use) — and every one of those lines repeats the
@@ -25,8 +25,21 @@ function estimateTokens(chars) {
   return Math.round((chars || 0) / CHARS_PER_TOKEN);
 }
 
+// Claude Code's own encoding: every character that is not an ASCII letter or
+// digit becomes '-' ("C:\\Users\\me\\.claude" -> "C--Users-me--claude"); past
+// 200 characters the name is cut and a hash of the full path appended.
+const MAX_ENCODED = 200;
+
+function pathHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return Math.abs(h).toString(36);
+}
+
 function encodeProjectDir(cwd) {
-  return String(cwd).replace(/\\/g, '/').replace(/\//g, '-');
+  const s = String(cwd);
+  const enc = s.replace(/[^a-zA-Z0-9]/g, '-');
+  return enc.length <= MAX_ENCODED ? enc : `${enc.slice(0, MAX_ENCODED)}-${pathHash(s)}`;
 }
 
 function projectsRoot(env) {
@@ -34,8 +47,20 @@ function projectsRoot(env) {
   return path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 }
 
+// The encoded dir, or for a cut name whose hash differs (another runtime), the
+// one dir that shares its 200-character prefix.
 function projectDirFor(cwd, env) {
-  return path.join(projectsRoot(env), encodeProjectDir(path.resolve(cwd || process.cwd())));
+  const root = projectsRoot(env);
+  const abs = path.resolve(cwd || process.cwd());
+  const enc = encodeProjectDir(abs);
+  const dir = path.join(root, enc);
+  if (enc.length <= MAX_ENCODED || fs.existsSync(dir)) return dir;
+  try {
+    const prefix = enc.slice(0, MAX_ENCODED + 1);
+    const hits = fs.readdirSync(root).filter((n) => n.startsWith(prefix));
+    if (hits.length === 1) return path.join(root, hits[0]);
+  } catch (_) { /* no projects dir */ }
+  return dir;
 }
 
 // Lists *.jsonl transcripts directly inside a project dir (recursive also

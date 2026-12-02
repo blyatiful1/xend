@@ -293,3 +293,57 @@ test('main: always produces a findings list and never throws, even in an empty c
     process.exitCode = 0;
   }
 });
+
+test('checkCompaction: names the window and its source, and counts this project\'s compactions (main and subagents)', async () => {
+  const home = mkTmpDir('xend-doc-cw-home-');
+  const cfg = mkTmpDir('xend-doc-cw-cfg-');
+  const cwd = mkTmpDir('xend-doc-cw-proj-');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '600k' } }));
+  const proj = path.join(cfg, 'projects', require('../scripts/lib/transcript').encodeProjectDir(cwd));
+  fs.mkdirSync(path.join(proj, 's1', 'subagents'), { recursive: true });
+  const b = (pre) => JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: new Date().toISOString(), compactMetadata: { trigger: 'auto', preTokens: pre, postTokens: 20000, durationMs: 90000 } });
+  fs.writeFileSync(path.join(proj, 's1.jsonl'), [b(567000), b(568000), b(566000)].join('\n') + '\n');
+  fs.writeFileSync(path.join(proj, 's1', 'subagents', 'agent-x.jsonl'), b(367000) + '\n');
+  const oldHome = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const findings = await doctor.checkCompaction(cwd, { env: { CLAUDE_CONFIG_DIR: cfg } });
+    assert.equal(findings.length, 1);
+    const f = findings[0];
+    assert.equal(f.impact, 'medium', 'three compactions in a week');
+    assert.match(f.title, /Auto-compact window: 600k, 3 compaction/);
+    assert.match(f.found, /env\.CLAUDE_CODE_AUTO_COMPACT_WINDOW in .*settings\.json, compacting near 567k/);
+    assert.match(f.found, /median at 567k, 90 s wait each\), 1 in 1 subagent run/);
+    assert.match(f.fix, /\/xend:stats --compact-window/);
+  } finally {
+    process.env.HOME = oldHome;
+  }
+});
+
+test('checkSettings: the Bash output cap advice matches setup (20000), and a cap under the shaping limit is flagged', () => {
+  const home = mkTmpDir('xend-doc-bash-');
+  const cwd = mkTmpDir('xend-doc-bash-proj-');
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const oldHome = process.env.HOME;
+  const oldProfile = process.env.XEND_PROFILE;
+  process.env.HOME = home;
+  process.env.XEND_PROFILE = 'balanced';
+  try {
+    const titles = (cap) => {
+      fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify(cap === undefined ? {} : { bashOutputMaxChars: cap }));
+      return doctor.checkSettings(cwd).findings.filter((x) => /bashOutputMaxChars/.test(x.title));
+    };
+    assert.equal(titles(20000).length, 0, 'what setup writes is not flagged');
+    assert.equal(titles(15000).length, 0);
+    const low = titles(8000);
+    assert.equal(low[0].impact, 'medium');
+    assert.match(low[0].title, /below xend’s 12,000 shaping limit/);
+    assert.match(low[0].fix, /to 20000/);
+    assert.match(titles(30000)[0].title, /over 20,000/);
+    assert.match(titles(undefined)[0].fix, /to 20000/);
+  } finally {
+    process.env.HOME = oldHome;
+    if (oldProfile === undefined) delete process.env.XEND_PROFILE; else process.env.XEND_PROFILE = oldProfile;
+  }
+});

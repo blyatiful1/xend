@@ -198,9 +198,27 @@ test('estimateTokens: chars / 3.8, rounded', () => {
   assert.equal(t.estimateTokens(undefined), 0);
 });
 
-test('encodeProjectDir: replaces every "/" with "-"', () => {
+test('encodeProjectDir: every non-alphanumeric character becomes "-", as Claude Code does', () => {
   assert.equal(t.encodeProjectDir('/home/user/xend'), '-home-user-xend');
   assert.equal(t.encodeProjectDir('/a/b/c'), '-a-b-c');
+  assert.equal(t.encodeProjectDir('C:\\Users\\iwan\\.claude\\skills'), 'C--Users-iwan--claude-skills');
+  assert.equal(t.encodeProjectDir('/home/me/my_project v2.1'), '-home-me-my-project-v2-1');
+});
+
+test('encodeProjectDir: names past 200 characters are cut and get the path hash', () => {
+  const long = '/home/me/' + 'x'.repeat(250);
+  const enc = t.encodeProjectDir(long);
+  let h = 0;
+  for (let i = 0; i < long.length; i++) h = ((h << 5) - h + long.charCodeAt(i)) | 0;
+  assert.equal(enc, '-home-me-' + 'x'.repeat(191) + '-' + Math.abs(h).toString(36));
+});
+
+test('projectDirFor: a cut name with a different hash is found by its prefix', () => {
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'xend-enc-'));
+  const long = '/home/me/' + 'y'.repeat(250);
+  const prefix = t.encodeProjectDir(long).slice(0, 200);
+  fs.mkdirSync(path.join(cfg, 'projects', prefix + '-otherhash'), { recursive: true });
+  assert.equal(t.projectDirFor(long, { CLAUDE_CONFIG_DIR: cfg }), path.join(cfg, 'projects', prefix + '-otherhash'));
 });
 
 test('resolveTranscriptPath: CLAUDE_TRANSCRIPT_PATH env takes precedence over --session and cwd', () => {

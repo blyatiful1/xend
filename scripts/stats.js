@@ -4,6 +4,7 @@
 //
 //   node scripts/stats.js [--session <path-or-id>] [--cwd <dir>] [--json] [--last N]
 //   node scripts/stats.js --cache-ttl [--days 30] [--json]   which prompt-cache lifetime is cheaper
+//   node scripts/stats.js --compact-window [--days 30] [--json]   cost and compactions at each auto-compact window
 
 const fs = require('fs');
 const os = require('os');
@@ -12,6 +13,8 @@ const readline = require('readline');
 
 const transcript = require('./lib/transcript');
 const cachettl = require('./lib/cachettl.js');
+const compactwindow = require('./lib/compactwindow.js');
+const settingsLib = require('./lib/settings.js');
 const state = require('./lib/state.js');
 
 // --- CLI args ----------------------------------------------------------------
@@ -26,6 +29,7 @@ function parseArgs(argv) {
     else if (a === '--last') args.last = Number(argv[++i]);
     else if (a === '--data') args.data = argv[++i];
     else if (a === '--cache-ttl') args.cacheTtl = true;
+    else if (a === '--compact-window') args.compactWindow = true;
     else if (a === '--days') args.days = Number(argv[++i]);
     else if (a.startsWith('--session=')) args.session = a.slice('--session='.length);
     else if (a.startsWith('--cwd=')) args.cwd = a.slice('--cwd='.length);
@@ -456,11 +460,31 @@ async function cacheTtlReport(args) {
   else console.log(cachettl.formatReport(r, { days }));
 }
 
+async function compactWindowReport(args) {
+  const days = Number.isFinite(args.days) && args.days > 0 ? args.days : 30;
+  const cwd = args.cwd ? path.resolve(args.cwd) : process.cwd();
+  let eff;
+  try {
+    const { merged, layers } = settingsLib.effectiveSettings(cwd);
+    eff = compactwindow.effectiveWindow({ env: process.env, merged, layers });
+  } catch (_) {
+    eff = compactwindow.effectiveWindow({ env: process.env });
+  }
+  const sessions = [];
+  for (const t of compactwindow.listTranscripts(transcript.projectsRoot(process.env), days)) {
+    try { sessions.push(await compactwindow.scanFile(t.file, t.subagent)); } catch (_) { /* unreadable */ }
+  }
+  const r = compactwindow.replay(sessions, { yours: eff.window });
+  if (args.json) console.log(JSON.stringify(Object.assign({ days, effective: eff }, r), null, 2));
+  else console.log(compactwindow.formatReport(r, { days, effective: eff }));
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   // skills pass the substituted ${CLAUDE_PLUGIN_DATA}; the Bash tool that runs them lacks it
   if (args.data && !args.data.includes('${') && path.isAbsolute(args.data)) process.env.CLAUDE_PLUGIN_DATA = args.data;
   if (args.cacheTtl) return cacheTtlReport(args);
+  if (args.compactWindow) return compactWindowReport(args);
   const cwd = args.cwd ? path.resolve(args.cwd) : process.cwd();
   const resolved = transcript.resolveTranscriptPath({ session: args.session, cwd, env: process.env });
 

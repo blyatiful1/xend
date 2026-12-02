@@ -3,8 +3,10 @@
 // Claude Code / Anthropic API `usage` object.
 //
 // Rules (see docs/ARCHITECTURE.md and the plugin's ground-truth spec):
-//   - cache read     = 0.10x the model's input price, EXCEPT claude-fable-5-1
-//                       where cache read is a flat $0.25 / MTok.
+//   - cache read     = 0.10x the model's input price, EXCEPT where the model
+//                       has its own flat price (cacheReadOverride, $ / MTok):
+//                       claude-fable-5-1 $0.25, claude-fable-5-2 and
+//                       claude-opus-5-5 $0.20, claude-sonnet-5-5 $0.10.
 //   - cache write     = 1.25x input price for the 5-minute TTL, 2x input price
 //                       for the 1-hour TTL.
 //   - unknown models  -> every *Cost field is null, but token counts are still
@@ -20,11 +22,14 @@ const CACHE_WRITE_1H_MULTIPLIER = 2;
 
 // input/output are USD per 1,000,000 tokens.
 const PRICE_TABLE = [
+  { id: 'claude-fable-5-2', input: 8, output: 40, cacheReadOverride: 0.2 },
   { id: 'claude-fable-5-1', input: 10, output: 50, cacheReadOverride: 0.25 },
+  { id: 'claude-opus-5-5', input: 4, output: 20, cacheReadOverride: 0.2 },
   { id: 'claude-opus-5', input: 5, output: 25 },
   { id: 'claude-opus-4-8', input: 5, output: 25 },
   { id: 'claude-opus-4-7', input: 5, output: 25 },
   { id: 'claude-opus-4-6', input: 5, output: 25 },
+  { id: 'claude-sonnet-5-5', input: 2, output: 10, cacheReadOverride: 0.1 },
   { id: 'claude-sonnet-5', input: 2, output: 10 },
   { id: 'claude-sonnet-4-6', input: 3, output: 15 },
   { id: 'claude-haiku-4-5', input: 1, output: 5 },
