@@ -3,7 +3,7 @@
 Claude Code updates an installed plugin only when this version changes, so every release that
 changes `scripts/`, `hooks/`, `agents/` or `skills/` bumps it.
 
-## Unreleased
+## 0.6.0 — 2026-12-02
 
 Long sessions that compact often, from field data on 26 multi-day sessions (issue #10: xend came
 out at -0.10% of 15.3 B tokens, driven by what it injected after each compaction).
@@ -44,6 +44,33 @@ out at -0.10% of 15.3 B tokens, driven by what it injected after each compaction
 
 - A cut result's marker suggests grepping the saved original or reading the lines needed, not
   reading all of it.
+
+### Compaction window
+
+- `/xend:stats --compact-window [--days N]` replays your sessions of the last 30 days (all
+  projects, main conversation and subagents apart) at 100k, 200k, 400k, 600k, 1M and your own
+  auto-compact window, and reports cost, tokens, compactions and waiting time for each. It does
+  not pick a size: a smaller window is cheaper per call, a larger one compacts (and forgets) less.
+  A window too small for what a compaction leaves is reported as such. A check line replays each
+  session at its recorded compaction points against the cost as billed (within 0.1% on this
+  repository's own sessions).
+- `/xend:doctor` reports the window in effect and where it comes from (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  `/autocompact`'s `modelSettings`, `autoCompactWindow`, or auto), and how often this project's
+  sessions compacted in the last 7 days. It replaces the old "autoCompactWindow is unset" note.
+- `/xend:setup --compact-window <size|auto>` sets or removes `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  with backup, diff and `--undo`. No profile sets it.
+
+### Fixes
+
+- Transcripts are found under Claude Code's own project folder name, where every character other
+  than a letter or digit becomes `-` (`C:\Users\me\.claude\skills` is `C--Users-me--claude-skills`)
+  and a name longer than 200 characters gets a hash. `/xend:doctor` and `/xend:stats` used to miss
+  the transcripts on Windows and for any path with a dot, space or underscore.
+- `/xend:doctor` gave the opposite advice to `/xend:setup` on `bashOutputMaxChars` (lower it to 8000
+  against setup's 20000). It now recommends 20000 and flags a cap below xend's own shaping limit,
+  where Claude Code keeps only the head of an output before xend can keep its error lines.
+- Prices for Claude Opus 5.5 ($4 / $20, cache reads $0.20 per million tokens; it used to be priced
+  as Opus 5), Claude Fable 5.2 ($8 / $40, reads $0.20) and Claude Sonnet 5.5 (reads $0.10).
 
 ### Bench
 

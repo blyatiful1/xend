@@ -17,6 +17,7 @@ const pricing = require('./lib/pricing');
 const ponytailLib = require('./lib/ponytail');
 const contextLib = require('./lib/context');
 const configLib = require('./lib/config');
+const compactwindow = require('./lib/compactwindow');
 
 const CHARS_PER_TOKEN = transcript.CHARS_PER_TOKEN;
 const IMPACT_RANK = { large: 0, medium: 1, small: 2 };
@@ -245,29 +246,52 @@ function checkSettings(cwd) {
     );
   }
 
+  // Same value /xend:setup --with-recommended writes: above xend's own shaping
+  // limit, so xend folds and cuts first (keeping error lines from the middle)
+  // and Claude Code's head-only cap is only the backstop.
   const bashCap = merged.bashOutputMaxChars;
+  let shapeMax = 12000;
+  try {
+    const sc = configLib.resolve({ cwd }).shape || {};
+    if (sc.maxChars) shapeMax = sc.maxChars;
+  } catch (_) { /* default profile */ }
+  const xendCuts = shapeMax < 20000; // the minimal profile leaves cutting to Claude Code
+  const capFix = 'Set `bashOutputMaxChars` to 20000 (`/xend:setup --with-recommended` does this)' +
+    (xendCuts ? ': above xend’s ' + fmtInt(shapeMax) + '-character shaping limit, so xend folds long output and keeps its error lines before Claude Code’s head-only cap is reached.' : '.');
   if (bashCap === undefined) {
     findings.push(
       finding(
-        'medium',
+        'small',
         'settings',
         'bashOutputMaxChars is unset',
         'no explicit cap (falls back to the Claude Code default, 30000)',
-        'Every Bash tool result up to the cap is sent to the model in full; an uncapped-feeling 30000-char default lets one noisy command dominate a turn’s context.',
-        'Set `bashOutputMaxChars` to 8000 if xend’s output shaping is enabled (it recovers the full output on demand), or 12000 if shaping is off.',
-        { bashOutputMaxChars: bashCap }
+        (xendCuts ? 'Every Bash result up to the cap reaches the model. xend already folds long output at ' + fmtInt(shapeMax) + ' characters; the native cap matters for commands it does not shape.' : 'Every Bash result up to the cap reaches the model, and this profile leaves the cutting to Claude Code.'),
+        capFix,
+        { bashOutputMaxChars: bashCap, shapeMaxChars: shapeMax }
       )
     );
-  } else if (bashCap > 12000) {
+  } else if (xendCuts && bashCap < shapeMax) {
     findings.push(
       finding(
         'medium',
         'settings',
-        `bashOutputMaxChars is ${fmtInt(bashCap)} (over 12,000)`,
+        `bashOutputMaxChars is ${fmtInt(bashCap)} (below xend’s ${fmtInt(shapeMax)} shaping limit)`,
         `bashOutputMaxChars = ${fmtInt(bashCap)}`,
-        'Large Bash output caps mean big command outputs (build logs, test runs, directory listings) are read into context near-verbatim on every call.',
-        'Lower to 8000 with xend shaping enabled, or 12000 without it.',
-        { bashOutputMaxChars: bashCap }
+        'Claude Code keeps only the head of a longer output, so an error in the middle or at the end of a build or test log is gone before xend can keep it.',
+        capFix,
+        { bashOutputMaxChars: bashCap, shapeMaxChars: shapeMax }
+      )
+    );
+  } else if (bashCap > 20000) {
+    findings.push(
+      finding(
+        'small',
+        'settings',
+        `bashOutputMaxChars is ${fmtInt(bashCap)} (over 20,000)`,
+        `bashOutputMaxChars = ${fmtInt(bashCap)}`,
+        'A noisy command that xend does not shape (or any command with shaping off) can put this much into context on one call.',
+        capFix,
+        { bashOutputMaxChars: bashCap, shapeMaxChars: shapeMax }
       )
     );
   }
@@ -286,19 +310,6 @@ function checkSettings(cwd) {
     );
   }
 
-  if (merged.autoCompactWindow === undefined) {
-    findings.push(
-      finding(
-        'small',
-        'settings',
-        'autoCompactWindow is unset (informational)',
-        'no explicit autoCompactWindow',
-        'Using the built-in default is fine; this is only worth tuning if compaction is firing more/less often than desired for this project’s context budget.',
-        'No action needed unless you have observed compaction happening too early or too late; then set `autoCompactWindow` (or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`) explicitly.',
-        {}
-      )
-    );
-  }
 
   const mcp = settingsLib.loadMcpConfig(cwd);
   const maxMcpOutput = envVal(merged.env, 'MAX_MCP_OUTPUT_TOKENS');
@@ -492,6 +503,60 @@ function checkPlugins(merged) {
 }
 
 // --- 5. Recent usage -------------------------------------------------------------
+
+// The auto-compact window in effect and how often this project's sessions compacted in the last
+// 7 days (main conversation and subagents), with the replay that shows the trade.
+async function checkCompaction(cwd, opts) {
+  opts = opts || {};
+  const env = opts.env || process.env;
+  const { merged, layers } = settingsLib.effectiveSettings(cwd);
+  const eff = compactwindow.effectiveWindow({ env, merged, layers });
+  const cutoff = Date.now() - 7 * 86400000;
+  const files = transcript.listProjectTranscripts(cwd, { recursive: true, env })
+    .filter((f) => f.mtimeMs >= cutoff)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, 50);
+  const main = [], sub = [];
+  for (const f of files) {
+    const isSub = /[\\/]subagents[\\/]/.test(f.file);
+    try { (isSub ? sub : main).push(await compactwindow.scanFile(f.file, isSub)); } catch (_) { /* unreadable */ }
+  }
+  const count = (ss) => ss.reduce((n, x) => n + x.compactions.length, 0);
+  const pm = compactwindow.observedParams(main);
+  const mainCount = count(main), subCount = count(sub);
+  const lbl = compactwindow.label;
+  const findings = [];
+  const windowText = eff.auto ? 'auto (400k on 1M-context models)' : eff.setting;
+  const found = 'window ' + windowText + ' from ' + eff.source + ', compacting near ' + lbl(eff.compactAt) +
+    '; last 7 days: ' + mainCount + ' compaction(s) in ' + main.length + ' session(s)' +
+    (mainCount ? ' (median at ' + lbl(pm.medianPre || 0) + ', ' + Math.round(pm.waitMs / 1000) + ' s wait each)' : '') +
+    ', ' + subCount + ' in ' + sub.length + ' subagent run(s)';
+  findings.push(
+    finding(
+      mainCount >= 3 ? 'medium' : 'small',
+      'settings',
+      'Auto-compact window: ' + windowText + ', ' + mainCount + ' compaction(s) in the last 7 days',
+      found,
+      'Each compaction replaces the conversation with a summary: what it leaves out is gone, and the session waits for it. A larger window compacts less often but every call reads (and pays for) more context; a smaller one is cheaper per call and compacts more.',
+      'Run `/xend:stats --compact-window` to replay your own sessions at 100k to 1M and see the cost and the number of compactions at each. `/xend:setup --compact-window <size>` sets one (`auto` removes it).',
+      { effective: eff, compactions: { main: mainCount, subagents: subCount }, medianPreTokens: pm.medianPre, medianWaitMs: mainCount ? pm.waitMs : null }
+    )
+  );
+  if (eff.invalid) {
+    findings.push(
+      finding(
+        'medium',
+        'settings',
+        'Auto-compact window setting ignored',
+        eff.invalid.source + ' = ' + JSON.stringify(eff.invalid.raw),
+        'Claude Code needs a size of at least 100k (such as 200k or 200000); anything else is ignored or rejected, so the window is not what the setting says.',
+        'Use a value like `600k` or `auto`, or remove it.',
+        { invalid: eff.invalid }
+      )
+    );
+  }
+  return findings;
+}
 
 async function checkRecentUsage(cwd) {
   const findings = [];
@@ -775,6 +840,12 @@ async function main() {
   findings.push(...safe(() => checkPonytail(cwd)));
 
   try {
+    findings.push(...(await checkCompaction(cwd)));
+  } catch (err) {
+    findings.push(finding('small', 'internal', 'Compaction scan failed', String((err && err.message) || err), 'n/a', 'n/a'));
+  }
+
+  try {
     findings.push(...(await checkRecentUsage(cwd)));
   } catch (err) {
     findings.push(finding('small', 'internal', 'Recent usage scan failed', String((err && err.message) || err), 'n/a', 'n/a'));
@@ -802,6 +873,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  checkCompaction,
   finding,
   truncate,
   normalizeParagraph,

@@ -158,6 +158,32 @@ among the "recent requests". So the checkpoint now travels with the compaction:
 `SessionStart(clear)` re-injects `checkpoint.md` in full, since nothing else carries the facts
 across a `/clear`.
 
+### The compaction window
+
+How often a session compacts is set by Claude Code's auto-compact window: `auto` is 400k on
+1M-context models (it compacts about 33k below the window: 369k in this repository's own
+sessions), `CLAUDE_CODE_AUTO_COMPACT_WINDOW` wins over everything and reaches subagents, then
+`modelSettings` (what `/autocompact` saves), then `autoCompactWindow`. A smaller window keeps every
+call cheaper; each compaction is a summary in which details can be lost, plus a wait (88 s for the
+one compaction recorded here). `scripts/lib/compactwindow.js` shows the trade on the user's own
+transcripts instead of recommending a size:
+
+- `/xend:stats --compact-window [--days N]` replays every session of the last 30 days (all
+  projects; main conversation and each subagent run apart) at 100k, 200k, 400k, 600k, 1M and the
+  user's own window. Each call keeps its own new content, output, cache lifetime and cache misses;
+  the context grows by that content and compacts past the window minus 33k. A compaction costs one
+  summariser call (the context read from cache, the summary at the output price) and resets the
+  context to the median of what the recorded compactions left (`compactMetadata`, the first call
+  after each boundary), whose conversation part is written to the cache again. A window too small
+  for what a compaction leaves (system prompt, tools, summary) is reported as too small, not as a
+  saving. A check line replays each session at the point where it really compacted and compares
+  that with the cost as billed; both leave out the summariser calls, which the transcript does not
+  record.
+- `/xend:doctor` names the window in effect, where it comes from, and how often this project's
+  sessions compacted in the last 7 days, with the median compaction point and wait.
+- `/xend:setup --compact-window <size|auto>` writes or removes `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  in the chosen settings file, with the usual backup, diff and `--undo`.
+
 ## Auto-test after an edit (L4b)
 
 On short tasks the most expensive thing a model does is take another turn: every call re-reads
