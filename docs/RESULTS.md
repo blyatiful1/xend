@@ -5,6 +5,26 @@ Runs are paired (the same tasks in every arm, in one pass) on Claude Sonnet 5 un
 data, per-run `config.json`, `warmup.jsonl` and `report.md` are under `bench/results/`. Costs are
 billed cost at API list prices as Claude Code reports it.
 
+## At a glance
+
+Measured in paired runs, the same tasks in every arm of one pass. The first three rows are 0.5.0 on Claude Sonnet 5.5; the rest are Claude Sonnet 5 (plugin rows on 0.3.0; 0.4.0 changes only output shaping, checked on real outputs in the last row):
+
+| Where | Result |
+|---|---|
+| Long sessions (16 independent subtasks in one session, Sonnet 5.5) | **-14.6% per session** against plain Claude Code (95% CI -23.6% to -3.0%), 15% fewer tokens, every subtask done in both (6 paired sessions) |
+| The same long sessions with `/xend:delegate on` | **-50% tokens** (CI -55% to -43%) and -16.7% cost (CI -30.0% to 0.0%) against plain Claude Code; the main context never compacted (2.0 compactions per session without it); every subtask done |
+| Long sessions whose later steps depend on the conversation (rules and facts given early, asked for at the end) | Nothing lost in any arm: every rule followed and every fact recalled in 18 of 18 sessions, compacted or delegated. Delegate mode again **-45% tokens** (CI -52% to -38%) and -15.4% cost (CI -24.5% to -3.6%) |
+| Long builds (multi-file projects, ~25 turns) | **-15.9% per task** against plain Claude Code, every hidden test passing in both (6 paired runs; 95% CI -39.6% to -2.5%) |
+| Short tasks (bugfix, feature, Q&A, ~4 turns) | cost-neutral (-1.2%, CI -4.4% to +3.1%), with the pass rate up from 91.7% to 96.4% and 11.6% fewer output tokens (84 paired runs) |
+| xend 0.3.0 against 0.2.0 | **-9.1%** on short tasks (CI -12.7% to -4.7%) |
+| The right cache lifetime, for back-to-back work | **-25.0%** (CI -26.4% to -23.6%, 42 of 42 pairs cheaper, same pass rate). A Claude Code setting; xend replays your own sessions to tell you whether it suits you |
+| Command output the model has to read | -53% on 44 real outputs (test runs, logs, greps, diffs), with no decisive line lost. rtk on the same outputs: -33%, with 13 lost |
+
+These are billed costs at API list prices, the only thing a benchmark can measure. Anthropic
+doesn't publish how plan usage weighs each kind of token, so read them as the direction and rough
+size of the effect on your plan, not an exact count of extra prompts. Every run, with its raw
+data: this page.
+
 ## Cache lifetime (r12, 0.4.0)
 
 Paired with nothing different but `CLAUDE_CODE_PROMPT_CACHE_TTL` (no plugin in either arm; each
