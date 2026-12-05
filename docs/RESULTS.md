@@ -19,11 +19,61 @@ Measured in paired runs, the same tasks in every arm of one pass. The first thre
 | xend 0.3.0 against 0.2.0 | **-9.1%** on short tasks (CI -12.7% to -4.7%) |
 | The right cache lifetime, for back-to-back work | **-25.0%** (CI -26.4% to -23.6%, 42 of 42 pairs cheaper, same pass rate). A Claude Code setting; xend replays your own sessions to tell you whether it suits you |
 | Command output the model has to read | -53% on 44 real outputs (test runs, logs, greps, diffs), with no decisive line lost. rtk on the same outputs: -33%, with 13 lost |
+| Real use, not a paired run: one orchestrator session over 3 days with 98 subagents, 1.30 B tokens (0.6.0) | **+0.05% tokens**: xend added 0.69 M more than it removed, down from +0.10% of 15.3 B on 0.4.0 in the same setup; nothing injected into subagents any more. [Details](#real-use-040-and-060) |
 
 These are billed costs at API list prices, the only thing a benchmark can measure. Anthropic
 doesn't publish how plan usage weighs each kind of token, so read them as the direction and rough
 size of the effect on your plan, not an exact count of extra prompts. Every run, with its raw
 data: this page.
+
+## Real use (0.4.0 and 0.6.0)
+
+Not a bench run: xend's own account in its maker's daily work. One orchestrator session runs for
+days, compacts often and starts workflow subagents (main thread on Claude Opus 5.5; subagents on
+Opus 5.5, Fable 5.2 and Sonnet 5.5), on Windows with the `balanced` profile and auto-test switched
+off (`XEND_AUTOTEST=0`). The account comes from the Claude Code transcripts (the `usage` of every
+API call) and xend's own session logs (`shaping.jsonl`, `compactions.jsonl`). Each token xend
+removes or adds is counted once as a cache write and again on every later API call of the same
+context until the next compaction, since each call re-reads the whole context. Characters become
+tokens at the ratio the transcripts show (0.41 tokens per character); at 4 characters per token
+the sign stays the same. A plus means xend added more tokens than it removed.
+
+| | 0.4.0 ([issue #10](https://github.com/blyatiful1/xend/issues/10)) | 0.6.0 |
+|---|---|---|
+| Period | 31 Oct to 2 Dec 2026 | 2 Dec 21:46 to 5 Dec 18:56 UTC |
+| Sessions | 26, with their subagents | 1 (and a one-call restart), with 98 subagents |
+| API calls, main thread / all | 10,614 / 69,782 | 696 / 5,836 |
+| Tokens processed | 15.3 B | 1.30 B |
+| Saved: command output condensed | 8.04 M (57 outputs) | 0.26 M (3 outputs) |
+| Cost: checkpoint after compaction, main thread | 9.02 M (67) | 0.61 M (3) |
+| Cost: checkpoint and session block after compaction, subagents | 5.85 M (110) | 0 (1 subagent compaction, nothing injected) |
+| Cost: session block, main thread | 3.55 M (93) | 0.20 M (4) |
+| Cost: xend's agents in the agent lists | 2.12 M (266) | 0.14 M (10) |
+| Cost: condensed output read back, with the extra turn | 2.78 M (5) | 0 |
+| Cost: auto-test notes | 0.13 M (29) | 0 (off) |
+| **Net** | **+15.4 M tokens, +0.10%** | **+0.69 M tokens, +0.05%** |
+| Net per main-thread API call | +1,450 tokens | +990 tokens |
+
+What 0.6.0 changed in this setup:
+
+- **Subagents:** the fix holds. The one subagent compaction in the period got nothing; on 0.4.0, 110
+  of them cost 5.85 M.
+- **The checkpoint after a compaction** is still the largest cost (0.61 M, 64% of it). It was meant
+  to shrink to the items the compaction summary leaves out, usually nothing, but in all three
+  compactions `compactions.jsonl` logged that no summary was visible to the hook yet
+  (`summaryFrom: null`), so the full checkpoint came back each time at its 2,500-character cap.
+  Without that re-injection the net would have been +0.08 M.
+- **Shaping:** five long command outputs were condensed in the main thread. Three reached the
+  model; the other two were over Claude Code's own 20,000-character cap, so Claude Code saved them
+  to a file and showed a short preview instead. None had to be read back (0.4.0: 5 of 57).
+- **Scale:** the main thread mostly waits on subagents (696 calls against 5,140), and xend works on
+  the main thread only, so its effect on the total is small either way.
+
+Not measured: turns the terse style saves (main-thread output was 691 tokens per call against 1,117
+on 0.4.0, but the work differed, so that alone shows nothing), file re-reads the checkpoint saves
+after a compaction (only its cost is counted), how plan usage weighs writes against reads, and the
+instructions the PreCompact hook hands to the summariser (about 2,900 characters, once per
+compaction).
 
 ## Cache lifetime (r12, 0.4.0)
 
