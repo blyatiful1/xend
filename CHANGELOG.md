@@ -3,6 +3,16 @@
 Claude Code updates an installed plugin only when this version changes, so every release that
 changes `scripts/`, `hooks/`, `agents/` or `skills/` bumps it.
 
+## Unreleased
+
+Docs only; no version bump.
+
+- The README is a short front page: install, results, what it does, guarantees. The reference it
+  held moved word for word to `docs/HABITS.md`, `docs/WHAT-IT-DOES.md` (the layer table, profiles)
+  and `docs/LEFT-OUT.md`; the full results table is at the top of `docs/RESULTS.md`.
+- The README header is xend's wordmark, with a light and a dark variant (`docs/brand/`), and
+  `docs/brand/xend-icon.svg` is the app-icon tile.
+
 ## 0.6.0 — 2026-12-02
 
 Long sessions that compact often, from field data on 26 multi-day sessions (issue #10: xend came
