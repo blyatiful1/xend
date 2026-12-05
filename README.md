@@ -134,8 +134,9 @@ node bench/analyze.js                                   # report with confidence
 - [`docs/PROFILES.md`](docs/PROFILES.md): every setting and kill switch
 - [`CHANGELOG.md`](CHANGELOG.md)
 
-Also from the same maker: [xcue](https://github.com/blyatiful1/xcue), which tells a session where in
-your own notes the answer is written, without pasting it into the context.
+xend is part of **burin**, a family of Claude Code plugins. Its sibling
+[xcue](https://github.com/blyatiful1/xcue) tells a session where in your own notes the answer is
+written, without pasting it into the context.
 
 ## Credits
 
