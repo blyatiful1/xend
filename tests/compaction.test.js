@@ -133,33 +133,91 @@ test('compaction flow: PreCompact feeds the summariser, PostCompact keeps the su
   assert.doesNotMatch(ctx, /parser\.js|npm test|Fix the parser/);
 });
 
-test('compaction flow: without a PostCompact summary the transcript one is used; with none, every item comes back', () => {
+// Claude Code's real order (seen in the field, 2 to 5 Dec 2026): PreCompact, SessionStart(compact),
+// PostCompact, and only then the summary in the transcript. SessionStart cannot see the summary, so
+// the gap goes out with the next main-thread tool result.
+const bashUse = (id, extra) => Object.assign({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: id,
+  tool_input: { command: 'ls' }, tool_response: { stdout: 'ok', stderr: '', interrupted: false } }, extra || {});
+const ctxOf = (out) => (out ? (JSON.parse(out).hookSpecificOutput || {}).additionalContext || '' : '');
+
+test('compaction flow, real hook order: SessionStart defers, PostCompact works out the gap, the next tool result carries it once', () => {
   const { run, env } = runner();
   const d = mk('xend-cmp-proj-');
   const t0 = Date.now() - 1000;
-  const recs = [edit(path.join(d, 'a.js'), t0), bash('npm test', t0 + 1)];
-  const tp = transcript(d, recs);
+  const tp = transcript(d, [edit(path.join(d, 'a.js'), t0), bash('npm test', t0 + 1)]);
   const base = { session_id: 'long-2', cwd: d, transcript_path: tp };
+  const sdir = () => fs.readdirSync(env.XEND_STATE_DIR).map((n) => path.join(env.XEND_STATE_DIR, n)).find((p) => fs.existsSync(path.join(p, 'checkpoint.json')));
+
   run('pre-compact.js', Object.assign({ hook_event_name: 'PreCompact', trigger: 'auto' }, base));
-  // nothing to compare with yet: the full checkpoint, under its own header
   let ctx = JSON.parse(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base))).hookSpecificOutput.additionalContext;
-  assert.match(ctx, /Checkpoint from before the compaction:\nFiles edited this session: a\.js/);
-  assert.match(ctx, /`npm test`/);
-  // the summary appears in the transcript: it names both items, so nothing is re-injected
+  assert.match(ctx, /Context was reset \(compact\)/);
+  assert.doesNotMatch(ctx, /Checkpoint/);
+  run('post-compact.js', Object.assign({ hook_event_name: 'PostCompact', trigger: 'auto', compact_summary: 'The user fixed a.js.' }, base));
+  // a subagent's tool result never takes it
+  assert.equal(run('post-tool-use.js', Object.assign({}, base, bashUse('s1', { agent_id: 'w1' }))), '');
+  ctx = ctxOf(run('post-tool-use.js', Object.assign({}, base, bashUse('b1'))));
+  assert.match(ctx, /^\[xend\] Checkpoint items the compaction summary does not mention:\nVerification commands used: `npm test`$/);
+  assert.equal(run('post-tool-use.js', Object.assign({}, base, bashUse('b2'))), '');
+
+  // no PostCompact (an older Claude Code): the summary is read from the transcript when the tool runs
+  run('pre-compact.js', Object.assign({ hook_event_name: 'PreCompact', trigger: 'auto' }, base));
+  run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base));
   fs.appendFileSync(tp, JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: iso(Date.now()) }) + '\n' +
     JSON.stringify(user('Summary: a.js edited, npm test green.', Date.now() + 1, { isCompactSummary: true })) + '\n');
-  ctx = JSON.parse(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base))).hookSpecificOutput.additionalContext;
-  assert.doesNotMatch(ctx, /Checkpoint/);
-  // each compaction is logged
-  const sdir = fs.readdirSync(env.XEND_STATE_DIR).map((n) => path.join(env.XEND_STATE_DIR, n)).find((p) => fs.existsSync(path.join(p, 'compactions.jsonl')));
-  const rows = fs.readFileSync(path.join(sdir, 'compactions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(rows.map((r) => r.summaryFrom), [null, 'transcript']);
+  assert.equal(run('post-tool-use.js', Object.assign({}, base, bashUse('b3'))), '');
+
+  // no summary anywhere: every item, under its own header; an Agent launch carries it as well
+  fs.appendFileSync(tp, JSON.stringify(edit(path.join(d, 'z.js'), Date.now() + 5)) + '\n');
+  run('pre-compact.js', Object.assign({ hook_event_name: 'PreCompact', trigger: 'auto' }, base));
+  const later = Date.now() + 120000;
+  run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base));
+  const pf = path.join(sdir(), 'pending-checkpoint.json');
+  fs.writeFileSync(pf, JSON.stringify(Object.assign(JSON.parse(fs.readFileSync(pf, 'utf8')), { ts: later })));
+  ctx = ctxOf(run('agent-launch.js', Object.assign({}, base, { hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: 'g1',
+    tool_input: { prompt: 'do x', subagent_type: 'general-purpose' }, tool_response: { status: 'async_launched', agentId: 'ag1' } })));
+  assert.match(ctx, /^\[xend\] Checkpoint from before the compaction:\nFiles edited since the last compaction: z\.js\nVerification commands used: `npm test`$/);
+
+  // each compaction is logged once, where it was resolved
+  const rows = fs.readFileSync(path.join(sdir(), 'compactions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => [r.summaryFrom, r.at]), [['post-compact', 'tool'], ['transcript', 'tool'], [null, 'tool']]);
   assert.equal(rows[1].injectedChars, 0);
-  // XEND_CHECKPOINT_AFTER_COMPACT=full ignores the summary; off re-injects nothing
+
+  // XEND_CHECKPOINT_AFTER_COMPACT=full injects at once and ignores the summary; off injects nothing, now or later
   ctx = JSON.parse(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base), { XEND_CHECKPOINT_AFTER_COMPACT: 'full' })).hookSpecificOutput.additionalContext;
   assert.match(ctx, /Checkpoint from before the compaction:/);
   ctx = JSON.parse(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base), { XEND_CHECKPOINT_AFTER_COMPACT: 'off' })).hookSpecificOutput.additionalContext;
   assert.doesNotMatch(ctx, /Checkpoint/);
+  assert.equal(run('post-tool-use.js', Object.assign({}, base, bashUse('b4'))), '');
+});
+
+test('compaction flow: a pending checkpoint is dropped by /clear and rides along with an edit note', () => {
+  const { run } = runner();
+  const d = mk('xend-cmp-proj-');
+  const tp = transcript(d, [edit(path.join(d, 'b.js'), Date.now() - 1000)]);
+  const base = { session_id: 'long-4', cwd: d, transcript_path: tp };
+  run('pre-compact.js', Object.assign({ hook_event_name: 'PreCompact', trigger: 'auto' }, base));
+  run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base));
+  run('post-compact.js', Object.assign({ hook_event_name: 'PostCompact', trigger: 'auto', compact_summary: 'Nothing about files.' }, base));
+  const ctx = ctxOf(run('record-edit.js', Object.assign({}, base, { hook_event_name: 'PostToolUse', tool_name: 'Write', tool_use_id: 'w1', tool_input: { file_path: path.join(d, 'c.js') } })));
+  assert.match(ctx, /does not mention:\nFiles edited this session that the summary does not name: b\.js$/);
+  run('pre-compact.js', Object.assign({ hook_event_name: 'PreCompact', trigger: 'auto' }, base));
+  run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, base));
+  run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'clear' }, base));
+  assert.equal(run('post-tool-use.js', Object.assign({}, base, bashUse('b5'))), '');
+});
+
+test('checkpoint: field shape stays small (44 files, multi-line scripts as commands)', () => {
+  const script = 'B=/d/data\ncat > notes.md <<EOF\nCI ON PULL REQUESTS: ' + 'x'.repeat(900) + ' run pytest later\nEOF\ncd app && npm test --silent';
+  assert.equal(checkpoint.verifyCommand(script), 'cd app && npm test --silent');
+  assert.equal(checkpoint.verifyCommand('echo "pytest ' + 'y'.repeat(200) + '"'), null);
+  const edited = Array.from({ length: 44 }, (_, i) => ({ file: 'src/f' + i + '.js', edits: i === 30 ? 9 : 1 }));
+  const f = checkpoint.facts({ edited, commands: [script, 'npm test', 'pytest -q', 'tsc --noEmit', 'cargo test', 'go test ./...'], branch: '' });
+  assert.equal(f.files.length, checkpoint.MAX_FACT_FILES);
+  assert.equal(f.files[0].path, 'src/f30.js'); // the most edited first
+  assert.equal(f.moreFiles, 44 - checkpoint.MAX_FACT_FILES);
+  assert.equal(f.commands.length, checkpoint.MAX_COMMANDS);
+  assert.ok(f.commands.every((c) => c.length <= 120 && !c.includes('\n')));
+  assert.ok(checkpoint.delta(f, null).length < 500, 'the whole gap stays under 500 characters');
 });
 
 test('subagents: no block, no checkpoint, no summary and no state written when they compact (agent_id or a Windows subagents path)', () => {
@@ -176,9 +234,10 @@ test('subagents: no block, no checkpoint, no summary and no state written when t
     assert.equal(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, input)), '');
   }
   assert.deepEqual(stateFiles(), before);
-  // the main thread still gets its block after its own compaction
+  // the main thread still gets its block after its own compaction, and the checkpoint with its next tool result
   const ctx = JSON.parse(run('session-start.js', Object.assign({ hook_event_name: 'SessionStart', source: 'compact' }, main))).hookSpecificOutput.additionalContext;
-  assert.match(ctx, /a\.js/);
+  assert.match(ctx, /xend active/);
+  assert.match(ctxOf(run('post-tool-use.js', Object.assign({}, main, bashUse('m1')))), /a\.js/);
 });
 
 test('record-edit: subagent edits are logged as theirs and stay out of the main checkpoint', () => {

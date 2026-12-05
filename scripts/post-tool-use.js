@@ -8,6 +8,7 @@ const config = require('./lib/config.js');
 const io = require('./lib/io.js');
 const state = require('./lib/state.js');
 const shape = require('./lib/shape.js');
+const aftercompact = require('./lib/aftercompact.js');
 
 function main() {
   const input = io.readHookInput();
@@ -16,32 +17,66 @@ function main() {
   io.debug('post-tool-use: ' + tool + ' cwd=' + input.cwd + ' sid=' + input.session_id);
   const resp = input.tool_response;
   if (resp == null) return;
-  // Never shape inside subagents: a scout or reader must see exact evidence, and its context is
-  // discarded anyway; the parent only receives its summary. agent_id marks a subagent; agent_type
-  // alone is also set on the main thread of a `claude --agent` session, which is shaped as usual.
-  if (io.isSubagent(input)) return;
+  // Subagents are shaped only when shape.subagents is on (opt-in), and then only their Bash output.
+  // agent_id marks a subagent; agent_type alone is also set on the main thread of a
+  // `claude --agent` session, which is shaped as usual.
+  const sub = io.isSubagent(input);
+  if (sub && tool !== 'Bash') return;
   const dir = state.sessionDir(input.session_id, process.env, input.scratchpad_dir);
+  if (sub) return subagentBash(input, resp, dir);
+  const notes = [];
   // pre-read.js already cut this read: its note is owed whatever the shaping settings say now
-  if (tool === 'Read') limitedReadContext(input, resp, dir, input.tool_use_id || '');
+  if (tool === 'Read') {
+    const n = limitedReadContext(input, resp, dir, input.tool_use_id || '');
+    if (n) notes.push(n);
+  }
+  // the checkpoint items the last compaction summary left out, once (scripts/lib/aftercompact.js)
+  const cp = aftercompact.take(dir, input.transcript_path);
+  if (cp) notes.push(cp);
+  const out = { hookEventName: 'PostToolUse' };
+  const result = shapeTool(input, resp, dir, tool);
+  if (result && result.changed) {
+    state.appendLine(path.join(dir, 'shaping.jsonl'), JSON.stringify({
+      ts: Date.now(), tool, id: input.tool_use_id || '', before: result.before, after: result.after, kinds: result.kinds,
+    }));
+    out.updatedToolOutput = result.output;
+  }
+  if (notes.length) out.additionalContext = notes.join('\n\n');
+  if (out.updatedToolOutput !== undefined || out.additionalContext) io.writeHookOutput({ hookSpecificOutput: out });
+}
+
+// Opt-in (shape.subagents, XEND_SHAPE_SUBAGENTS=1). A long-running workflow agent re-reads its own
+// context on every call like the main thread does, so a long Bash output costs it the same way. Its
+// output is shaped by the same rules, with the same marker and saved original, but never deduped
+// (the registry belongs to the main context, whose earlier call it would name) and never given the
+// main thread's checkpoint.
+function subagentBash(input, resp, dir) {
   const cfg = state.readJson(path.join(dir, 'config.json'), null) || config.resolve({ cwd: input.cwd });
   const overrides = state.sessionOverrides(dir);
-  if (overrides.shape === false || !cfg.shape || !cfg.shape.enabled) return;
+  if (overrides.shape === false || !cfg.shape || !cfg.shape.enabled || cfg.shape.subagents !== true) return;
+  const sc = Object.assign({}, cfg.shape, overrides.shapeOverrides || {}, { dedupe: false });
+  const id = input.tool_use_id || String(Date.now());
+  const result = handleBash(input, resp, sc, dir, id);
+  if (!result || !result.changed) return;
+  state.appendLine(path.join(dir, 'shaping.jsonl'), JSON.stringify({
+    ts: Date.now(), tool: 'Bash', id, agent: input.agent_id || 'subagent', before: result.before, after: result.after, kinds: result.kinds,
+  }));
+  io.writeHookOutput({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: result.output } });
+}
+
+function shapeTool(input, resp, dir, tool) {
+  const cfg = state.readJson(path.join(dir, 'config.json'), null) || config.resolve({ cwd: input.cwd });
+  const overrides = state.sessionOverrides(dir);
+  if (overrides.shape === false || !cfg.shape || !cfg.shape.enabled) return null;
   const sc = Object.assign({}, cfg.shape, overrides.shapeOverrides || {});
   const id = input.tool_use_id || String(Date.now());
   recordRecovery(input, dir);
-
-  let result = null;
-  if (tool === 'Bash') result = handleBash(input, resp, sc, dir, id);
-  else if (tool === 'Read') result = handleRead(input, resp, sc, dir, id);
-  else if (tool === 'Grep') result = handleGrep(input, resp, sc, dir, id);
-  else if (tool === 'Glob') result = handleGlob(input, resp, sc, dir, id);
-  else if (tool.startsWith('mcp__') && sc.mcp) result = handleMcp(input, resp, sc, dir, id);
-  if (!result || !result.changed) return;
-
-  state.appendLine(path.join(dir, 'shaping.jsonl'), JSON.stringify({
-    ts: Date.now(), tool, id, before: result.before, after: result.after, kinds: result.kinds,
-  }));
-  io.writeHookOutput({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: result.output } });
+  if (tool === 'Bash') return handleBash(input, resp, sc, dir, id);
+  if (tool === 'Read') return handleRead(input, resp, sc, dir, id);
+  if (tool === 'Grep') return handleGrep(input, resp, sc, dir, id);
+  if (tool === 'Glob') return handleGlob(input, resp, sc, dir, id);
+  if (tool.startsWith('mcp__') && sc.mcp) return handleMcp(input, resp, sc, dir, id);
+  return null;
 }
 
 // The marker is the whole contract (docs/RESEARCH.md H15): it says what was removed, that what is
@@ -166,14 +201,14 @@ function handleRead() { return null; }
 function limitedReadContext(input, resp, dir, id) {
   const regFile = path.join(dir, 'limited-read-' + state.safeId(id) + '.json');
   const info = state.readJson(regFile, null);
-  if (!info) return;
+  if (!info) return null;
   try { fs.unlinkSync(regFile); } catch (_) {}
   const file = (resp && resp.file) || {};
   const total = file.totalLines || info.total;
   const shown = file.numLines || info.limit;
   const start = file.startLine || 1;
   const note = '[xend] ' + path.basename(String(file.filePath || (input.tool_input || {}).file_path || 'file')) + ' has ' + io.fmtInt(total) + ' lines; this read returned lines ' + start + '-' + (start + shown - 1) + ' because unranged reads of large files are limited. Read further ranges with offset/limit, or Grep for the symbol you need.';
-  io.writeHookOutput({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: note } });
+  return note;
 }
 
 function handleGrep(input, resp, sc, dir, id) {

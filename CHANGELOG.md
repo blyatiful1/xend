@@ -3,9 +3,39 @@
 Claude Code updates an installed plugin only when this version changes, so every release that
 changes `scripts/`, `hooks/`, `agents/` or `skills/` bumps it.
 
-## Unreleased
+## 0.7.0 — 2026-12-05
 
-Docs only; no version bump.
+From the real-use account of 0.6.0 (`docs/RESULTS.md`): over three days of one orchestrator session
+xend added 0.69 M tokens more than it removed (+0.05%), and 0.61 M of that was the checkpoint after
+compaction.
+
+### Compaction
+
+- Fixed: the checkpoint after a compaction never shrank. Claude Code runs `SessionStart(compact)`
+  before `PostCompact` and before it writes the summary into the transcript, so 0.6.0 never saw a
+  summary and re-injected the full checkpoint every time (3 of 3 compactions in the field).
+  `SessionStart` now re-injects only the session block; `PostCompact` works out what the summary
+  does not mention, and the next main-thread tool result (Bash, Read, Grep, Glob, MCP, an edit or
+  an Agent launch) carries it once. With no summary anywhere, every item still comes back. If a
+  summary of this compaction is already there when `SessionStart` runs, the gap goes in at once.
+- The checkpoint facts are short: at most 8 files (the most edited first, the rest only counted)
+  and at most 4 verification commands, each the single line of a command that runs a check, at most
+  120 characters; a multi-line script used to count whole. Replayed on the field compaction of
+  4 Dec: re-injected 2,539 -> about 390 characters, the summariser's instructions 2,238 -> 460.
+- `checkpoint.md`, re-injected after `/clear`, lists at most 15 files instead of 30.
+- A `PostCompact` summary counts for a compaction only when it is newer than that compaction's
+  PreCompact and under a minute old. `/clear` and a new session drop a pending checkpoint.
+- `compactions.jsonl` rows say where the checkpoint was delivered and how late.
+
+### Subagents (opt-in)
+
+- `shape.subagents` (`XEND_SHAPE_SUBAGENTS=1`): subagents' Bash output is shaped by the same rules,
+  with the same marker and saved original, never deduped. Off in every profile until the bench has
+  measured it. In the field data subagents were 80% of the tokens; replaying the shaper on their
+  4,108 Bash results shortens 81 of them and removes about 9.3 M tokens of re-reads over the three
+  days, before any read-backs, against 0.95 M that xend added in all.
+
+### Docs
 
 - The README is a short front page: install, results, what it does, guarantees. The reference it
   held moved word for word to `docs/HABITS.md`, `docs/WHAT-IT-DOES.md` (the layer table, profiles)
