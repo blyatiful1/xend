@@ -28,6 +28,9 @@ const PROFILES = {
       dedupe: true,
       dedupeWindow: 12,
       dedupeMinChars: 2000,
+      // Bash output of subagents too, opt-in: in the field data of 2 to 5 Dec 2026 subagents were 80%
+      // of the tokens, and shaping them would have removed about 9 M token re-reads (docs/RESULTS.md)
+      subagents: false,
       grepMaxLines: 0,        // 0 = no cap
       globMaxFiles: 0,
       readLimitMinLines: 0,   // 0 = off; else unranged Reads of files with >= N lines get limit=readLimit
@@ -74,6 +77,9 @@ const PROFILES = {
       dedupe: true,           // Bash only
       dedupeWindow: 12,
       dedupeMinChars: 2000,
+      // Bash output of subagents too, opt-in: in the field data of 2 to 5 Dec 2026 subagents were 80%
+      // of the tokens, and shaping them would have removed about 9 M token re-reads (docs/RESULTS.md)
+      subagents: false,
       grepMaxLines: 400,
       globMaxFiles: 400,
       readLimitMinLines: 0,
@@ -115,6 +121,9 @@ const PROFILES = {
       dedupe: false,          // off: server-side clearing may remove the result a dedupe marker points to
       dedupeWindow: 12,
       dedupeMinChars: 2000,
+      // Bash output of subagents too, opt-in: in the field data of 2 to 5 Dec 2026 subagents were 80%
+      // of the tokens, and shaping them would have removed about 9 M token re-reads (docs/RESULTS.md)
+      subagents: false,
       grepMaxLines: 250,
       globMaxFiles: 250,
       readLimitMinLines: 800,
@@ -197,7 +206,7 @@ function envOverrides(env) {
   if (env.XEND_DELEGATION !== undefined) o.delegation = !/^(0|false|off)$/i.test(env.XEND_DELEGATION);
   if (env.XEND_DELEGATE !== undefined) o.delegate = !/^(0|false|off)$/i.test(env.XEND_DELEGATE);
   if (env.XEND_READING !== undefined) o.readingDiscipline = !/^(0|false|off)$/i.test(env.XEND_READING);
-  for (const [name, key] of [['XEND_SHAPE_TESTRUNNERS', 'testRunners'], ['XEND_SHAPE_PKG', 'packageManagers'], ['XEND_SHAPE_HEADTAIL', 'headTail'], ['XEND_SHAPE_ANSI', 'stripAnsi'], ['XEND_SHAPE_MCP', 'mcp']]) {
+  for (const [name, key] of [['XEND_SHAPE_TESTRUNNERS', 'testRunners'], ['XEND_SHAPE_PKG', 'packageManagers'], ['XEND_SHAPE_HEADTAIL', 'headTail'], ['XEND_SHAPE_ANSI', 'stripAnsi'], ['XEND_SHAPE_MCP', 'mcp'], ['XEND_SHAPE_SUBAGENTS', 'subagents']]) {
     if (env[name] !== undefined) o.shape = Object.assign(o.shape || {}, { [key]: !/^(0|false|off)$/i.test(env[name]) });
   }
   if (env.XEND_PONYTAIL && PONYTAIL_LEVELS.includes(env.XEND_PONYTAIL)) o.ponytail = env.XEND_PONYTAIL;

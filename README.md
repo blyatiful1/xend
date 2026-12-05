@@ -107,7 +107,7 @@ single task, cheap Haiku workers. Each one with its measured cost:
 2. Errors, failures, diffs, stack traces and summaries are never dropped; diffs and test runs are
    never cut.
 3. Anything condensed says so and names the full original.
-4. `Read` results are never altered, and nothing is shaped inside subagents.
+4. `Read` results are never altered, and nothing is shaped inside subagents unless you opt in.
 5. A test command runs only when Claude Code itself would run it without asking.
 6. A subagent's claim that its work passed is re-checked, or recorded as unverified.
 7. A profile becomes a default only after the bench shows a confidently lower cost, no extra turns

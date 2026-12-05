@@ -12,7 +12,8 @@ documentation:
   starts the cache cold. Run `/xend:checkpoint` first: xend puts the checkpoint (edited files, test
   commands, decisions) back after `/clear`, so the next task starts small without starting blind.
   In a session that runs for hours and compacts on its own, xend hands the same facts to the
-  compaction summary and afterwards re-injects only what the summary left out.
+  compaction summary and afterwards re-injects only what the summary left out, with the next tool
+  result.
 - **Know what your compaction window trades.** A session that compacts loses whatever the summary
   leaves out; a larger window compacts less but every call re-reads more. `/xend:stats
   --compact-window` replays your own sessions at 100k to 1M and shows the cost and the number of

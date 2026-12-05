@@ -23,7 +23,25 @@ const VERIFY_RE = /\b(pytest|unittest|jest|vitest|mocha|npm (run )?(test|lint|bu
 
 // Text Claude Code writes as a user message that the user did not type: its own compaction summary.
 const SUMMARY_PREFIX = /^This session is being continued from a previous conversation/;
-const MAX_FILES = 30;
+// /clear re-injects checkpoint.md; a compaction re-injects at most the facts() part. Every line is
+// re-read on each later call, so both stay short: in the field data of 2 to 5 Dec 2026 an
+// orchestrator had edited 44 files between two compactions and its "verification commands" were
+// multi-line scripts, 2,576 characters in all, re-read about 200 times per compaction.
+const MAX_FILES = 15;
+const MAX_FACT_FILES = 8;
+const MAX_COMMANDS = 4;
+const MAX_COMMAND_CHARS = 120;
+
+// The one line of a Bash command that runs a check, or null. A multi-line script counts only by
+// that line, and a line too long to be a command someone would re-run is no verification command.
+function verifyCommand(command) {
+  for (const raw of String(command || '').split('\n')) {
+    const line = raw.trim();
+    if (!line || line.length > MAX_COMMAND_CHARS || line[0] === '#' || !VERIFY_RE.test(line)) continue;
+    return line;
+  }
+  return null;
+}
 
 function recordTime(rec) {
   const t = rec && rec.timestamp ? Date.parse(rec.timestamp) : NaN;
@@ -73,8 +91,8 @@ async function fromTranscript(transcriptPath, opts) {
           if (since && t !== null && t < since) continue;
           const f = b.input.file_path || b.input.notebook_path;
           if (f) edited.set(f, (edited.get(f) || 0) + 1);
-        } else if (b.name === 'Bash' && typeof b.input.command === 'string' && VERIFY_RE.test(b.input.command)) {
-          const c = b.input.command.trim().slice(0, 160);
+        } else if (b.name === 'Bash' && typeof b.input.command === 'string' && verifyCommand(b.input.command)) {
+          const c = verifyCommand(b.input.command);
           const i = commands.indexOf(c);
           if (i !== -1) commands.splice(i, 1);
           commands.push(c);
@@ -88,7 +106,7 @@ async function fromTranscript(transcriptPath, opts) {
   }
   return {
     edited: Array.from(edited.entries()).map(([f, n]) => ({ file: f, edits: n })),
-    commands: commands.slice(-8),
+    commands: commands.slice(-MAX_COMMANDS),
     prompts: prompts.slice(-3),
     compactions,
   };
@@ -139,14 +157,16 @@ function render(data, cwd) {
 
 // The structured part of a checkpoint that instructions() and delta() work from (checkpoint.json).
 // Requests are left out: the compaction summary's own job is what the user asked for.
+// Files: the most edited first (stable for ties), at most MAX_FACT_FILES; the rest only counted.
 function facts(data, cwd) {
   const branch = data.branch !== undefined ? data.branch : (cwd ? gitBranch(cwd) : '');
+  const files = data.edited.map((e, i) => ({ e, i })).sort((a, b) => (b.e.edits - a.e.edits) || (a.i - b.i)).map((x) => x.e);
   return {
     branch: branch || '',
     sinceCompaction: !!data.sinceCompaction,
-    files: data.edited.slice(0, MAX_FILES).map((e) => ({ path: relPath(e.file, cwd), edits: e.edits })),
-    moreFiles: Math.max(0, data.edited.length - MAX_FILES),
-    commands: data.commands.slice(),
+    files: files.slice(0, MAX_FACT_FILES).map((e) => ({ path: relPath(e.file, cwd), edits: e.edits })),
+    moreFiles: Math.max(0, files.length - MAX_FACT_FILES),
+    commands: data.commands.map(verifyCommand).filter(Boolean).slice(-MAX_COMMANDS),
     notes: data.notes ? String(data.notes).trim() : '',
     plan: data.plan ? plan.statusLines(data.plan) : [],
   };
@@ -247,4 +267,4 @@ function mergeEdits(data, editsFile, since) {
   return data;
 }
 
-module.exports = { fromTranscript, render, facts, instructions, delta, lastSummary, gitBranch, mergeEdits, relPath };
+module.exports = { fromTranscript, render, facts, instructions, delta, lastSummary, gitBranch, mergeEdits, relPath, verifyCommand, MAX_FACT_FILES, MAX_COMMANDS };

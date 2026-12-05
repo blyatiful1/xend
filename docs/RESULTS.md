@@ -69,6 +69,16 @@ What 0.6.0 changed in this setup:
 - **Scale:** the main thread mostly waits on subagents (696 calls against 5,140), and xend works on
   the main thread only, so its effect on the total is small either way.
 
+What 0.7.0 changes from this data (replays on the same transcripts, not yet measured in use):
+
+- The checkpoint after a compaction now reaches the summary it was meant to be compared with (see
+  the 0.7.0 changelog), and its facts are capped. Replayed on the 4 Dec compaction, the re-injected
+  text falls from 2,539 to about 390 characters, so the checkpoint's 0.61 M would have been about
+  0.1 M.
+- Subagents can opt in to shaping (`shape.subagents`). Replaying the shaper on their 4,108 Bash
+  results shortens 81 of them and removes about 9.3 M tokens of re-reads over the three days,
+  before any read-backs, ten times what xend added in all.
+
 Not measured: turns the terse style saves (main-thread output was 691 tokens per call against 1,117
 on 0.4.0, but the work differed, so that alone shows nothing), file re-reads the checkpoint saves
 after a compaction (only its cost is counted), how plan usage weighs writes against reads, and the

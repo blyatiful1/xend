@@ -79,7 +79,7 @@ Invariants:
 - Past `shape.maxChars`, generic output and searches (`grep`, `rg`, `git grep`) are reduced in order, stopping as soon as they fit: grep hits with the same text in one file merge onto one line listing every line number (`path:12,40,77:text`, lossless); when that folds away at least 30% of the lines, lines that differ only in numbers or ids keep their first and last occurrence with a count (logs, not source code); then a head and tail cut that keeps the error lines from the middle, up to a quarter of the budget.
 - A marker line is always present when anything changed. It says the result is complete only when nothing but drop-list noise was removed (progress, repeats, passing-test rows, install chatter, JSON whitespace, merged hits); after folding or cutting it says lines were left out and always names the full original. Otherwise it names a recovery path when at least 2,000 characters were removed (a path invites a re-read). A change that does not save at least 200 characters after paying for its own marker is not made.
 - Shaping never calls a model. Transforms are deterministic string operations (masking, not summarizing).
-- Nothing is shaped inside subagents; their evidence must be exact and their context is discarded anyway. No xend hook acts inside a subagent except the edit log, which tags its rows (`agent_id` set, or a `subagents` folder in the transcript path with either separator).
+- Nothing is shaped inside subagents unless `shape.subagents` is on (opt-in, `XEND_SHAPE_SUBAGENTS=1`); then only their Bash output, by the same rules and with the same marker, never deduped (the registry belongs to the main context). A long-running workflow agent re-reads its context on every call just as the main thread does: in the field data of 2 to 5 Dec 2026 subagents were 80% of the tokens, and shaping their Bash output would have removed about 9 M tokens of re-reads. Otherwise no xend hook acts inside a subagent except the edit log, which tags its rows (`agent_id` set, or a `subagents` folder in the transcript path with either separator).
 - The hook exits 0 and prints nothing when it has nothing to change; it never blocks a tool.
 - The resolved configuration is cached in session state at SessionStart so per-call hooks do no filesystem walk.
 - Time budget: < 50 ms typical; hard timeout 10 s in `hooks.json`.
@@ -145,15 +145,25 @@ among the "recent requests". So the checkpoint now travels with the compaction:
    requests), branch, the user's notes and the plan. It writes `checkpoint.md` (for `/clear`) and
    `checkpoint.json`, and prints the files and commands as plain stdout, which Claude Code passes
    to the summariser as instructions, so they land in the summary it re-injects anyway.
-2. `PostCompact` (`scripts/post-compact.js`) saves `compact_summary`.
-3. `SessionStart(compact)` re-injects only the checkpoint items the summary does not mention (a
-   file counts as mentioned when its path or file name appears, a command when it or its first 40
-   characters do), plus notes and plan, under "Checkpoint items the compaction summary does not
-   mention". Usually that is nothing. If PostCompact has not run yet, the summary is read from the
-   transcript's tail (the newest `isCompactSummary` record newer than the PreCompact); with
-   neither, every item comes back, as before. `checkpointAfterCompact: full|off` switches the
-   comparison off or the re-injection off. Each compaction appends one row to `compactions.jsonl`
-   (summary source and size, instruction and injection sizes), so the effect can be measured.
+2. Claude Code runs `SessionStart(compact)` next, before `PostCompact` and before it writes the
+   summary into the transcript, so no summary is visible there. In 0.6.0 that made every
+   compaction in the field fall back to the full checkpoint. `SessionStart(compact)` now re-injects
+   the session block only and leaves a pending marker (`scripts/lib/aftercompact.js`); if a summary
+   of this compaction is already there (newer than its PreCompact and under a minute old), it
+   re-injects the gap at once instead.
+3. `PostCompact` (`scripts/post-compact.js`) saves `compact_summary` and works out the checkpoint
+   items it does not mention (a file counts as mentioned when its path or file name appears, a
+   command when it or its first 40 characters do), plus notes and plan.
+4. The next tool result of the main thread (Bash, Read, Grep, Glob, MCP, an edit or an Agent
+   launch) carries that gap once, as additional context under "[xend] Checkpoint items the
+   compaction summary does not mention"; usually a few short lines or nothing. If PostCompact never
+   ran, the summary is read from the transcript's tail at that point (the newest `isCompactSummary`
+   record newer than the marker); with no summary anywhere, every item comes back. The facts are
+   kept short whatever happens: at most 8 files (the most edited first, the rest counted) and 4
+   verification commands, each the single line of a Bash command that runs a check, at most 120
+   characters. `checkpointAfterCompact: full|off` re-injects every item at once or none. Each
+   compaction appends one row to `compactions.jsonl` (summary source and size, instruction and
+   injection sizes, where and how late it was delivered), so the effect can be measured.
 
 `SessionStart(clear)` re-injects `checkpoint.md` in full, since nothing else carries the facts
 across a `/clear`.
