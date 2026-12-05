@@ -9,8 +9,8 @@
 
 A plugin for people who keep Claude Code working for hours a day. Each task takes fewer turns,
 re-reads less and keeps shorter command output, without losing the line that matters. Every number
-below comes from paired runs against plain Claude Code, and the misses are published next to the
-wins.
+below comes from paired runs against plain Claude Code or from an account of real use, and the
+misses are published next to the wins.
 
 No proxy, no daemon, no database, no account. Node.js 18+ is the only dependency.
 
@@ -41,10 +41,13 @@ Or try it on a single session without installing: `claude --plugin-dir /path/to/
 | Short tasks, ~4 turns | cost-neutral (-1.2%, CI -4.4% to +3.1%); pass rate from 91.7% to 96.4% (84 paired runs) |
 | The right cache lifetime, back-to-back work | **-25.0%** (CI -26.4% to -23.6%), cheaper in 42 of 42 pairs |
 | Command output the model has to read | -53% on 44 real outputs, no decisive line lost (rtk: -33%, with 13 lost) |
+| Real use: a 3-day orchestrator session with 98 subagents, 1.30 B tokens | **+0.05% tokens** (xend added 0.69 M more than it removed); 0.4.0 in the same setup: +0.10% of 15.3 B |
 
 The first two rows are xend 0.5.0 on Claude Sonnet 5.5; the next three are Claude Sonnet 5 (plugin
-rows on 0.3.0); the last is 0.4.0's output shaping on real outputs. Costs are billed at API list
-prices. Anthropic doesn't publish how plan usage weighs each kind of token, so read them as the
+rows on 0.3.0); the next is 0.4.0's output shaping on real outputs. The last row is not a paired
+run but xend 0.6.0 in its maker's own daily work, counted from the transcripts: every token xend
+removed or added, once when written and again on every later call that re-read it. The turns the
+terse style and the checkpoint may save are not in it. Costs are billed at API list prices. Anthropic doesn't publish how plan usage weighs each kind of token, so read them as the
 direction and rough size of the effect on your plan. Every run, with raw data and the misses:
 [`docs/RESULTS.md`](docs/RESULTS.md).
 

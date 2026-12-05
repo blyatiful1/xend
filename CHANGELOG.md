@@ -12,6 +12,11 @@ Docs only; no version bump.
   and `docs/LEFT-OUT.md`; the full results table is at the top of `docs/RESULTS.md`.
 - The README header is xend's wordmark, with a light and a dark variant (`docs/brand/`), and
   `docs/brand/xend-icon.svg` is the app-icon tile.
+- Real-use numbers for 0.6.0 in the README and `docs/RESULTS.md`: over three days of one
+  orchestrator session with 98 subagents (1.30 B tokens), xend added 0.69 M tokens more than it
+  removed (+0.05%), against +0.10% on 0.4.0 in the same setup. Subagents got nothing injected; the
+  checkpoint after a compaction came back in full in all three compactions because no summary was
+  visible to the hook yet.
 
 ## 0.6.0 — 2026-12-02
 
